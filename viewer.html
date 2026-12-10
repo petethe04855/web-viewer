@@ -86,7 +86,7 @@
     import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
     import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-    import { profileFor, gradeOf } from './characters/profiles.js';
+    import { profileFor, gradeOf, characterName } from './characters/profiles.js';
 
     const params = new URLSearchParams(location.search);
     const defaultModel = 'exports/changli/Client/Content/Aki/Character/Role/FemaleXL/ChangLi/R2T1ChangLiMd10011/Model/R2T1ChangLiMd10011_animated.glb';
@@ -94,7 +94,7 @@
     const profile = profileFor(modelPath, params.get('profile'));
     window.__profile = profile;
     const modelStem = modelPath.split('/').pop().replace(/(_animated|_textured)?\.glb$/i, '');
-    document.title = `${profile.id === 'default' ? modelStem : profile.label} — resonator stage`;
+    document.title = `${profile.id === 'default' ? characterName(modelPath, modelStem) : profile.label} — resonator stage`;
 
     // Character picker: the server lists every export under exports/ (see
     // scripts/serve.mjs, /__models). Picking one reloads the page with
@@ -103,7 +103,7 @@
     // endpoint the panel still opens, showing the current model and a hint.
     const labelFor = (path, fallback) => {
       const p = profileFor(path);
-      return p.id === 'default' ? fallback : p.label;
+      return p.id === 'default' ? characterName(path, fallback) : p.label;
     };
     const charButton = document.getElementById('charButton');
     const charPanel = document.getElementById('charPanel');

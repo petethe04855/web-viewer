@@ -8,6 +8,7 @@
 import { createServer } from 'node:http';
 import { createReadStream, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { characterName } from '../characters/profiles.js';
 
 const root = resolve(process.argv[3] ?? process.cwd());
 const exportsDir = join(root, 'exports');
@@ -64,12 +65,14 @@ function listModels() {
       const key = join(dir, stem.slice(0, stem.length - suffix.length));
       const rank = GLB_RANK[suffix] ?? 0;
       if ((best.get(key)?.rank ?? -1) < rank) {
-        best.set(key, { rank, path: relative(root, full).split('\\').join('/'), name: stem.slice(0, stem.length - suffix.length) });
+        const relPath = relative(root, full).split('\\').join('/');
+        const baseName = stem.slice(0, stem.length - suffix.length);
+        best.set(key, { rank, path: relPath, name: baseName, label: characterName(relPath, baseName) });
       }
     }
   };
   walk(exportsDir, 0);
-  return [...best.values()].map(({ path, name }) => ({ path, name })).sort((a, b) => a.name.localeCompare(b.name));
+  return [...best.values()].map(({ path, name, label }) => ({ path, name, label })).sort((a, b) => a.label.localeCompare(b.label));
 }
 
 createServer((req, res) => {

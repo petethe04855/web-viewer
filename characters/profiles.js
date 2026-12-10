@@ -108,3 +108,83 @@ export function gradeOf(profile, materialName) {
   const key = Object.keys(grades).find((k) => k !== 'default' && materialName.includes(k)) ?? 'default';
   return { ...BASE_GRADE, ...(grades[key] ?? {}) };
 }
+
+// Internal folder / model codename -> official in-game English name.
+const CHARACTER_NAMES = {
+  Aimisi: 'Aemeath',
+  AimisiGD: 'Aemeath (Mecha)',
+  Anke: 'Encore',
+  Anna: 'Anna',
+  Aogusita: 'Augusta',
+  Baer: 'Baer',
+  BaiLian: 'Baizhi',
+  Bulante: 'Brant',
+  Buling: 'Buling',
+  Calbrena: 'Galbrena',
+  ChangLi: 'Changli',
+  Chun: 'Camellya',
+  Daniya: 'Denia',
+  DengDeng: 'Lumi',
+  FeiBi: 'Phoebe',
+  Fuludelisi: 'Fleurdelys',
+  Fuluoluo: 'Phrolova',
+  Jiabeilina: 'Galbrena',
+  Jianxin: 'Jianxin',
+  Jingran: 'Jingran',
+  Jinxi: 'Jinhsi',
+  Jiyan: 'Jiyan',
+  Jueyuan: 'Verina',
+  Kakaluo: 'Calcharo',
+  Kamola: 'Carlotta',
+  Kanteleila: 'Cantarella',
+  Katixiya: 'Cartethyia',
+  Lili: 'Lili',
+  Lingyang: 'Lingyang',
+  Linnaea: 'Lynae',
+  Linnai: 'Lynae',
+  Lucy: 'Lucy',
+  Luhesi: 'Luuk Herssen',
+  Luokeke: 'Roccia',
+  Luosela: 'Lucilla',
+  Lupa: 'Lupa',
+  Maxiaofang: 'Chixia (CBT)',
+  Micai: 'Micai',
+  Mone: 'Mornye',
+  PlayerFemale: 'Rover (Female)',
+  PlayerMale: 'Rover (Male)',
+  QianXia: 'Chixia',
+  Qingxiao: 'Qingxiao',
+  Qiushui: 'Aalto',
+  Qiuyuan: 'Qiuyuan',
+  Rebecca: 'Rebecca',
+  Sanhua: 'Sanhua',
+  ShenXin: 'Xinyuehu (Awakened)',
+  Shouanren: 'Shorekeeper',
+  Suisui: 'Suisui',
+  Suoming: 'Suoming',
+  Taidaonv: 'Chisa',
+  Taohua: 'Taohua',
+  Xiakong: 'Ciaccona',
+  XiangLiYao: 'Xiangli Yao',
+  Xigelika: 'Sigrika',
+  Xin: 'Xinyuehu',
+  Xuanling: 'Xuanling',
+  Yangyang: 'Yangyang',
+  Yangyangwumao: 'Yangyang (No Hat)',
+  Yinlin: 'Yinlin',
+  YouHu: 'Youhu',
+  Younuo: 'Iuno',
+  Yuanwu: 'Yuanwu',
+  Zanni: 'Zani',
+  Zhezhi: 'Zhezhi',
+};
+
+export function characterName(modelPath, fallback) {
+  const m = /R2T1([A-Za-z]+?)Md(\d+)/i.exec(modelPath);
+  if (!m) return fallback;
+  const [, rawCode, variant] = m;
+  const key = Object.keys(CHARACTER_NAMES).find((k) => k.toLowerCase() === rawCode.toLowerCase());
+  const base = key ? CHARACTER_NAMES[key] : rawCode;
+  if (variant === '20011') return `${base} (Skin)`;
+  return base;
+}
