@@ -42,13 +42,19 @@ for (const dir of animDirs) {
 
     const data = JSON.parse(readFileSync(join(dir, file), 'utf8'));
     const rawName = data.name || basename(file, '.json');
-    const name = rawName.replace(/^Rib_/, '');
-    const isRibbon = /^Rib_/.test(rawName);
+    const name = rawName.replace(/^Rib_/i, '');
+    const isRibbon = /^Rib_/i.test(rawName);
 
-    let clip = clips.get(name);
+    // Dumps disagree on case (CommonAnim/stand2 + Rib_Stand2, AttAck01 +
+    // Rib_Attack01), so clips are keyed case-insensitively. The Rib_ spelling
+    // is the tidy one, so it names the clip when there is one.
+    const key = name.toLowerCase();
+    let clip = clips.get(key);
     if (!clip) {
       clip = { name, fps: data.fps || 30, frames: data.frames, tracks: new Map() };
-      clips.set(name, clip);
+      clips.set(key, clip);
+    } else if (isRibbon) {
+      clip.name = name;
     }
 
     // The body clip decides the timeline; ribbon clips only fill in bones.
@@ -145,6 +151,12 @@ let appended = 0;
 let untrackedReported = 0;
 
 for (const clip of [...clips.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+  // A clip with only a Rib_* dump has no body data: its Root / spine tracks
+  // are additive, so on their own they turn the character upside down.
+  if (![...clip.tracks.values()].some((t) => !t.isRibbon)) {
+    console.warn(`skip ${clip.name}: only a Rib_ dump, no body clip`);
+    continue;
+  }
   const frames = clip.frames;
   const fps = clip.fps;
 

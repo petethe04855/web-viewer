@@ -57,6 +57,44 @@
   (สกิน 2 ใช้หน้า/ตาของสกิน 1, `Face1`→`Face01_D`, Glass→`T_GlassHeightLight_D`) ข้อจำกัด: เอฟเฟกต์เคลื่อนไหว
   (flow light, ตัวอักษรไหล) ของ shader เกมยังไม่มี แสดงแค่ albedo นิ่ง
 
+- **ความโปร่งใส (ลูกไม้ ขนหาง ผ้าโปร่ง ผ้าคลุม)**: เดิมทุกวัสดุทึบ ตอนนี้ `embed-textures.mjs` ตั้ง `alphaMode`
+  เฉพาะวัสดุที่เกมตั้ง BlendMode 1 (Masked) / 2 (Translucent) และ alpha ของ albedo ดูเป็น opacity จริง:
+  solid (≥0.9) ≥30% → mid ≤10% = MASK (cutoff = `OpacityMaskClipValue`, ปกติ 0.3333) / ที่เหลือ = BLEND;
+  หรือชื่อวัสดุ Alpha/Glass ที่ใช้ texture Alpha/Glass ของตัวเอง; `TwoSided` → doubleSided
+  ⚠️ alpha ของ albedo แบบ toon cloth หลายตัว (`TypeMask=_FTM`) เป็นเทาแบน ~0.4 = mask ของ shader ไม่ใช่ opacity
+  ห้ามเปิด alphaTest ให้ทุกตัว ไม่งั้นชุดหายทั้งตัว
+  viewer: ส่ง `depthWrite` ต่อ (BLEND ไม่เขียน depth) และไม่ใส่ outline hull ให้วัสดุ MASK/BLEND
+- Daniya `Fur`: texture เป็นแค่ mask ขน (`T_Fur02_M`) สีจริงคือ `Colors.SkinBaseColor` → ใช้เป็น baseColorFactor
+- วัสดุ MI ที่อยู่โฟลเดอร์กลาง (`Character/MaterialInstance/`, เช่น `MI_3XingStar_Bailian`) ถูก index ทั้ง tree แล้ว
+- เมชเส้นขอบของเกม (`MI_*_OL`, เช่น Calbrena `MI_Eye_OL`) ไม่มี texture → viewer ซ่อน
+- **`_animated.glb`** (สร้างโดย `scripts/animate.mjs` จาก `_textured.glb`) ไม่ได้รับการแก้ texture อัตโนมัติ
+  `embed-textures.mjs` รันซ้ำบน glb ที่ฝัง texture แล้วได้ (ลบ image/bufferView ที่ไม่ใช้ แล้ว repack bin):
+  `node scripts/embed-textures.mjs X_animated.glb exports/roles X_animated.tmp.glb` แล้ว mv ทับ — อนิเมชั่นอยู่ครบ
+  ภาพหลังแก้: `exports/cmp/sheet_final_*.jpg`, front/back ของตัวที่มี alpha: `exports/cmp/sheet_alpha_*.jpg`
+- คลิปเริ่มต้น: viewer เคยเล่น `Stand1` หรือคลิปแรกตามตัวอักษร → Fuludelisi/AimisiGD (ไม่มี Stand1) เปิดมาเป็น
+  `Attack01`/`Burst01` ท่าเลยดูแปลก ตอนนี้ลำดับ Stand1 → Stand2 → Stand* → Idle → คลิปที่ไม่ใช่ Attack/Burst/Skill
+  ข้อมูลอนิเมชั่นของสองตัวนี้ไม่ได้เสีย (ภาพทุกคลิป: `exports/cmp/sheet_pose.jpg`)
+- **ปากเป็นเส้นดำหนาขรุขระ**: 17 ตัวที่มีกระดูกหน้า `Facial_Mouth_*` (Aimisi, Lucy, Lili, Suoming, ...) อ้าปากเล็กน้อย
+  ในบางคลิป ริมปากด้านในหันหลังให้กล้อง = สิ่งที่ outline hull (BackSide) วาด → ช่องปากเต็มไปด้วยหมึก
+  ลองแล้วไม่ได้ผล: ดัน hull ถอยหลัง 4 มม., ใช้ vertex colour R/B เป็นความหนา, ทำหน้าเป็น DoubleSide
+  ที่ได้ผล: `mouthMask()` ใน viewer — vertex ที่มี weight > 0.05 บนกระดูก Facial_Mouth ไม่มี outline (discard)
+  เส้นกรามยังอยู่ ตัวที่ไม่มีกระดูกหน้า (Changli ฯลฯ) ใช้ outline เดิม · ภาพ: `exports/cmp/sheet_mouth_masked.jpg`
+  เช็คครบ 17 ตัว ทุกคลิป 3 จังหวะ (กล้องหันตามหน้า เล็งกลางกระดูกปาก) ปกติทั้งหมด: `exports/cmp/mouthsheet_*.jpg`
+  สังเกต: กระดูกปากแทบไม่ขยับในคลิป (ระดับไมครอน) ช่องปากมีอยู่ในโมเดลเอง เห็นได้จากบางมุม
+- **เช็คอนิเมชันครบ 76 ตัว (2026-12-11)** กระดูกยืด, NaN, หัวต่ำกว่าเชิงกราน, ผมขยับ + ภาพทุกคลิป `exports/cmp/anim/`
+  - **ชื่อคลิปตัวพิมพ์ไม่ตรงกัน** `CommonAnim/stand2.json` กับ `Rib_Stand2.json`, `AttAck01` กับ `Rib_Attack01` →
+    กลายเป็น 2 คลิป: คลิปตัวไม่มีผม + คลิป Rib ล้วนที่ Root/spine เป็น additive → **ตัวละครกลับหัว**
+    แก้ `animate.mjs`: รวมคลิปแบบไม่สนตัวพิมพ์ (ใช้ชื่อแบบ Rib_) และข้ามคลิปที่มีแค่ Rib_ ไม่มี body
+    build ใหม่: Jiyan, Lingyang, Fuluoluo · Luhesi `Run_F` ไม่มี body clip เลย → ตัดทิ้ง
+  - **ชุดโฟลเดอร์ที่ animate ใช้** (ลำดับมีผล body ตัวแรกชนะ, Rib ตัวหลังทับ):
+    `<Body>/<Char>/CommonAnim` `.../CommonAnim/UiAnim` `<Body>/BaseAnim` `<Body>/<Char>/R2T1<Model>/RibbonAnim`
+    Player: ใส่ `BaseNvzhu|BaseNanzhu/R2T1Player*Md10011/RibbonAnim` ก่อน RibbonAnim ของ Nvzhu/Nanzhu ด้วย
+    (เดิมขาด → ผมนิ่งใน Stand1/Action01/Move_F) build ใหม่ทั้ง PlayerFemale/PlayerMale Md10011 แล้ว
+  - ผมนิ่งที่ยังเหลือ = ไม่มีข้อมูล ไม่ใช่บั๊ก: Run_F แทบทุกตัว (ไม่มี Rib_Run_F), สกิน Md20011 / Yangyangwumao / Anna
+    (ไม่มี RibbonAnim export เลย) ต้อง dump จากเกมเพิ่มด้วย ue-runner
+  - ไม่ใช่ปัญหา: นิ้วยืด 1.5–5.7 เท่าใน `Stand1_Action01` (ตัวเลขซ้ำกันทุกตัว ภาพดูปกติ), หัวต่ำใน Burst/Attack = ท่าตีลังกา/ย่อ
+- ยังไม่ได้แก้: เงาผม/แขนตกบนหน้าเป็นปื้นดำในบางท่า (Lili Stand1_Action02, ShenXin Attack01) — เกมใช้เงาหน้าแบบ SDF
+
 ## 0.0 อัปเดต 2026-12-10 — แก้ต้นเหตุสีเพี้ยน (ค่าในหัวข้อเก่าด้านล่างล้าสมัยแล้ว)
 
 ต้นเหตุจริงมี 2 บั๊ก ค่าที่จูนกันมาก่อนหน้า (exposure 1.95, sky ×0.05, face tint 0.74, crimson boost)

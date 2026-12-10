@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
+import { inflateSync } from 'node:zlib';
 
 const [glbPath, textureRoot, outArg] = process.argv.slice(2);
 if (!glbPath || !textureRoot) {
@@ -37,12 +38,18 @@ function textureNameFromRef(ref) {
 
 // Textures are scattered across shared folders (CommonTexture, ...), so index the
 // whole export tree by file name once instead of assuming they sit next to the model.
+// Shared material instances (MI_3XingStar_Bailian, ...) live in
+// Character/MaterialInstance rather than next to the model, so their JSON is
+// indexed the same way.
 const textureIndex = new Map();
+const materialIndex = new Map();
 (function walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
+    const lower = entry.name.toLowerCase();
     if (entry.isDirectory()) walk(full);
-    else if (entry.name.toLowerCase().endsWith('.png')) textureIndex.set(entry.name.toLowerCase(), full);
+    else if (lower.endsWith('.png')) textureIndex.set(lower, full);
+    else if (lower.startsWith('mi_') && lower.endsWith('.json') && !materialIndex.has(lower)) materialIndex.set(lower, full);
   }
 })(textureRoot);
 
@@ -63,8 +70,9 @@ const glbDir = dirname(glbPath);
 function resolveTextures(materialName) {
   // 1. Prefer the exported material JSON (`--materials` format) next to the .glb.
   for (const candidate of [`${materialName}.json`, `MI_${materialName}.json`]) {
-    const jsonPath = join(glbDir, candidate);
-    if (!existsSync(jsonPath)) continue;
+    let jsonPath = join(glbDir, candidate);
+    if (!existsSync(jsonPath)) jsonPath = materialIndex.get(candidate.toLowerCase());
+    if (!jsonPath) continue;
     try {
       const matJson = JSON.parse(readFileSync(jsonPath, 'utf8'));
       const tex = matJson.Textures;
@@ -87,7 +95,11 @@ function resolveTextures(materialName) {
         const normName = pick(tex.Normal_Roughness_Metallic, tex.PM_Normals);
         const diffuse = diffName ? findTexture(`${diffName}.png`) : null;
         const normal = normName ? findTexture(`${normName}.png`) : null;
-        if (diffuse) return { diffuse, normal };
+        // Fur shells sample only a strand mask (T_Fur02_M); their colour is a
+        // material parameter. Returned as a flat colour instead of the mask.
+        const furColor = matJson.Colors?.SkinBaseColor;
+        if (diffName && /_M$/i.test(diffName) && furColor) return { diffuse: null, normal, matJson, color: furColor };
+        if (diffuse) return { diffuse, normal, matJson };
       }
     } catch { /* ignore malformed json */ }
   }
@@ -110,13 +122,94 @@ function resolveTextures(materialName) {
   };
 }
 
+// Share of the texture whose alpha is solid (>= 0.9), empty (<= 0.1) and in
+// between. Only colour type 6 (8-bit RGBA, non-interlaced) is read; anything
+// else reports null and the material stays opaque.
+function alphaStats(file) {
+  const b = readFileSync(file);
+  if (b[25] !== 6 || b[24] !== 8 || b[28] !== 0) return null;
+  const w = b.readUInt32BE(16);
+  const h = b.readUInt32BE(20);
+  const idat = [];
+  for (let p = 8; p < b.length;) {
+    const len = b.readUInt32BE(p);
+    if (b.toString('ascii', p + 4, p + 8) === 'IDAT') idat.push(b.subarray(p + 8, p + 8 + len));
+    p += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = w * 4;
+  let prev = Buffer.alloc(stride);
+  const cur = Buffer.alloc(stride);
+  let hi = 0, lo = 0, n = 0;
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= 4 ? cur[x - 4] : 0, up = prev[x], c = x >= 4 ? prev[x - 4] : 0;
+      let v = line[x];
+      if (f === 1) v += a;
+      else if (f === 2) v += up;
+      else if (f === 3) v += (a + up) >> 1;
+      else if (f === 4) {
+        const pp = a + up - c, pa = Math.abs(pp - a), pb = Math.abs(pp - up), pc = Math.abs(pp - c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
+      }
+      cur[x] = v & 255;
+    }
+    for (let x = 3; x < stride; x += 28) {
+      n++;
+      if (cur[x] >= 230) hi++;
+      else if (cur[x] <= 25) lo++;
+    }
+    prev = Buffer.from(cur);
+  }
+  return { hi: hi / n, lo: lo / n, mid: (n - hi - lo) / n };
+}
+
+// The game marks lace, fur, veils and glass Masked or Translucent, but the
+// albedo's alpha is not always opacity: on many toon cloth maps it is a flat
+// ~0.4 grey that carries a shader mask. It is used as opacity only when it
+// looks like one (a solid share of fully opaque texels), or when the material
+// is a dedicated Alpha/Glass part sampling its own Alpha/Glass map.
+function applyBlend(material, matJson, diffuse) {
+  const blend = matJson?.BlendMode ?? 0;
+  if (blend !== 1 && blend !== 2) return;
+  const stats = alphaStats(diffuse);
+  if (!stats) return;
+  const dedicated = /alpha|glass/i.test(material.name) && /alpha|glass/i.test(basename(diffuse));
+  if (stats.hi < 0.3 && !dedicated) return;
+  if (stats.hi > 0.99) return; // fully opaque map: nothing to cut or blend
+  const props = matJson.Properties?.BasePropertyOverrides ?? {};
+  if (stats.mid <= 0.1) {
+    material.alphaMode = 'MASK';
+    material.alphaCutoff = props.OpacityMaskClipValue ?? 0.3333;
+  } else {
+    material.alphaMode = 'BLEND';
+  }
+  if (props.TwoSided) material.doubleSided = true;
+}
+
 // Which PNGs are needed, decided from the material names in the glb.
 const needed = new Map();
 for (const material of gltf.materials ?? []) {
-  const { diffuse, normal } = resolveTextures(material.name);
+  const { diffuse, normal, matJson, color } = resolveTextures(material.name);
+  if (color) {
+    // UE colours in the material JSON are linear, as glTF's factor is.
+    material.pbrMetallicRoughness = { ...(material.pbrMetallicRoughness ?? {}), baseColorFactor: [color.R, color.G, color.B, 1], metallicFactor: 0, roughnessFactor: 0.75 };
+    delete material.pbrMetallicRoughness.baseColorTexture;
+    delete material.normalTexture;
+    material.userData = { ...(material.userData ?? {}), textures: { diffuse: null, normal: null, color: [color.R, color.G, color.B] } };
+    // its PM_Normals is a flowmap for the strands, not a normal map
+    continue;
+  }
   if (!diffuse) { console.warn(`no diffuse texture for ${material.name}`); continue; }
 
   material.userData = { ...(material.userData ?? {}), textures: { diffuse, normal } };
+  // Re-running on a glb that was already embedded (an _animated.glb, say)
+  // must not keep a stale alpha mode from an earlier pass.
+  delete material.alphaMode;
+  delete material.alphaCutoff;
+  applyBlend(material, matJson, diffuse);
   needed.set('base:' + material.name, { file: diffuse, role: 'base', material });
   if (normal) needed.set('normal:' + material.name, { file: normal, role: 'normal', material });
 }
@@ -171,6 +264,67 @@ for (const { material, role, byteOffset, byteLength } of appended) {
 for (const mesh of gltf.meshes ?? []) {
   for (const primitive of mesh.primitives ?? []) delete primitive.attributes?.COLOR_0;
 }
+
+// Drop textures, images and buffer views nothing refers to any more, then
+// repack the binary chunk. Without this, re-embedding into a glb that already
+// carries textures (the _animated.glb files) would keep every old PNG.
+function compact() {
+  const texUsed = new Set();
+  const visit = (o) => {
+    if (!o || typeof o !== 'object') return;
+    for (const [k, v] of Object.entries(o)) {
+      if (/Texture$/.test(k) && v && typeof v.index === 'number') texUsed.add(v.index);
+      else visit(v);
+    }
+  };
+  for (const m of gltf.materials ?? []) visit(m);
+  const texMap = new Map();
+  const textures = [];
+  (gltf.textures ?? []).forEach((t, i) => { if (texUsed.has(i)) { texMap.set(i, textures.length); textures.push(t); } });
+  const remapTex = (o) => {
+    if (!o || typeof o !== 'object') return;
+    for (const [k, v] of Object.entries(o)) {
+      if (/Texture$/.test(k) && v && typeof v.index === 'number') v.index = texMap.get(v.index);
+      else remapTex(v);
+    }
+  };
+  for (const m of gltf.materials ?? []) remapTex(m);
+  const imgMap = new Map();
+  const images = [];
+  for (const t of textures) {
+    if (!imgMap.has(t.source)) { imgMap.set(t.source, images.length); images.push(gltf.images[t.source]); }
+    t.source = imgMap.get(t.source);
+  }
+  gltf.textures = textures;
+  gltf.images = images;
+
+  // every bufferView reference left in the document
+  const refs = [];
+  for (const a of gltf.accessors ?? []) {
+    if (a.bufferView !== undefined) refs.push([a, 'bufferView']);
+    if (a.sparse) refs.push([a.sparse.indices, 'bufferView'], [a.sparse.values, 'bufferView']);
+  }
+  for (const im of gltf.images) if (im.bufferView !== undefined) refs.push([im, 'bufferView']);
+  const viewMap = new Map();
+  const views = [];
+  const chunks = [];
+  let at = 0;
+  for (const [obj, key] of refs) {
+    const old = obj[key];
+    if (!viewMap.has(old)) {
+      const v = gltf.bufferViews[old];
+      if (at % 4) { chunks.push(Buffer.alloc(4 - (at % 4))); at += 4 - (at % 4); }
+      chunks.push(bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength));
+      viewMap.set(old, views.length);
+      views.push({ ...v, buffer: 0, byteOffset: at });
+      at += v.byteLength;
+    }
+    obj[key] = viewMap.get(old);
+  }
+  gltf.bufferViews = views;
+  bin = Buffer.concat(chunks);
+}
+compact();
 
 for (const image of gltf.images) delete image.uri;
 gltf.buffers = [{ byteLength: bin.length }];

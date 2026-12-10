@@ -500,14 +500,17 @@
     // Inked silhouette. Back faces only, pushed a few millimetres along their
     // normals: from the front the shell hides behind the character and only its
     // edge shows, which is the dark line the game draws around everything.
-    function makeOutline(thickness) {
+    // `masked`: the mesh carries an `olMask` attribute (1 = ink, 0 = none) and
+    // the shell is dropped wherever it is 0. See mouthMask().
+    function makeOutline(thickness, masked = false) {
       // Warm dark brown rather than near-black: the game's ink line reads as a
       // deep shade of whatever it wraps, not as a black cut-out.
       const material = new THREE.MeshBasicMaterial({ color: 0x3a262b, side: THREE.BackSide });
       material.onBeforeCompile = (shader) => {
         shader.uniforms.uOutline = { value: thickness };
+        const mask = masked ? '\nattribute float olMask;\nvarying float vOlMask;' : '';
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nuniform float uOutline;')
+          .replace('#include <common>', '#include <common>\nuniform float uOutline;' + mask)
           // A fixed world-space shell is a thick line in a close-up and a hairline
           // from three metres away. Scaling the push with view distance keeps
           // the ink about the same weight in pixels, the way the game's
@@ -517,6 +520,7 @@
             `#include <begin_vertex>
               float oDist = -(modelViewMatrix * vec4(position, 1.0)).z;
               float oPush = uOutline * clamp(oDist / 0.42, 0.55, 2.2);
+              ${masked ? 'oPush *= olMask;\n              vOlMask = olMask;' : ''}
               transformed += normal * oPush;`,
           )
           // The shell grows along the surface normal, so it also creeps towards
@@ -530,7 +534,13 @@
             'gl_Position = projectionMatrix * mvPosition;',
             'mvPosition.z -= oPush * 0.85;\n\tgl_Position = projectionMatrix * mvPosition;',
           );
+        if (masked) {
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying float vOlMask;')
+            .replace('void main() {', 'void main() {\n\tif (vOlMask < 0.5) discard;');
+        }
       };
+      if (masked) material.customProgramCacheKey = () => 'outline-masked';
       return material;
     }
 
@@ -547,6 +557,31 @@
     // The face is a single shell with a mouth cavity, so its hull is barely
     // thicker than the surface — just enough to ink the jaw and the lips.
     const faceOutlineMaterial = makeOutline(0.0003);
+    // Characters with facial bones (Facial_Mouth_*: Aimisi, Lucy, Lili, ... 17
+    // of them) open the mouth in their attacks and idles. The inner lips then
+    // face away from the camera, which is exactly what a back-face hull draws,
+    // so the parted lips filled with a thick ragged ink line. No depth offset
+    // helps: nothing sits in front of the gap. The shell is dropped on the
+    // vertices the mouth bones move instead.
+    const mouthOutlineMaterial = makeOutline(0.0003, true);
+
+    // 1 - (weight on Facial_Mouth_* bones), sharpened so the lips are fully
+    // off and the cheeks fully on. Returns false when the rig has no mouth bones.
+    function mouthMask(mesh) {
+      const bones = mesh.skeleton?.bones ?? [];
+      const mouth = new Set(bones.flatMap((b, i) => (/Facial_Mouth/i.test(b.name) ? [i] : [])));
+      const index = mesh.geometry.attributes.skinIndex;
+      const weight = mesh.geometry.attributes.skinWeight;
+      if (!mouth.size || !index || !weight) return false;
+      const out = new Float32Array(index.count);
+      for (let v = 0; v < index.count; v++) {
+        let w = 0;
+        for (let k = 0; k < index.itemSize; k++) if (mouth.has(index.getComponent(v, k))) w += weight.getComponent(v, k);
+        out[v] = w > 0.05 ? 0 : 1;
+      }
+      mesh.geometry.setAttribute('olMask', new THREE.BufferAttribute(out, 1));
+      return true;
+    }
 
     // The game shades characters with a hard stepped ramp plus a cyan rim on
     // the silhouette, so PBR is replaced with a toon material carrying that
@@ -641,6 +676,9 @@
         transparent: source.transparent,
         opacity: source.opacity,
         alphaTest: source.alphaTest,
+        // BLEND parts (veils, sheer sleeves) come in with depthWrite off;
+        // writing depth would hide the body behind them.
+        depthWrite: source.depthWrite,
       });
       cel.name = name;
       // Fabric and hair are seen at grazing angles most of the time; without
@@ -952,6 +990,13 @@
         const count = o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count;
         triangles += count / 3;
         const sources = [].concat(o.material);
+        // The game's own outline shells (MI_*_OL) ship as meshes with no
+        // texture and render as a white skin over the part; the viewer draws
+        // its outlines itself.
+        if (sources.every((m) => /_OL$/.test(m.name || ''))) {
+          o.visible = false;
+          return;
+        }
         const cels = sources.map((m) => {
           const name = m.name || '(unnamed)';
           materials.add(name);
@@ -968,12 +1013,15 @@
         if (unlitMode) return;
         const matName = sources[0].name || '';
         if (/Eye|XingStar/.test(matName)) return;
+        // Lace, fur and veils (alpha MASK/BLEND in the glb): the hull has no
+        // alpha, so it would fill the cut-outs with a solid dark shell.
+        if (sources.some((m) => m.transparent || m.alphaTest > 0)) return;
         const hull = /Bang/.test(matName)
           ? bangsOutlineMaterial
           : /Hair/.test(matName)
             ? hairOutlineMaterial
             : /Face/.test(matName)
-              ? faceOutlineMaterial
+              ? (mouthMask(o) ? mouthOutlineMaterial : faceOutlineMaterial)
               : outlineMaterial;
         const shell = o.isSkinnedMesh ? new THREE.SkinnedMesh(o.geometry, hull) : new THREE.Mesh(o.geometry, hull);
         if (o.isSkinnedMesh) {
@@ -1090,7 +1138,15 @@
 
         const requested = params.get('anim');
         const startAt = Number(params.get('t') ?? 0);
-        const preferred = clipNames.includes('Stand1') ? 'Stand1' : clipNames[0];
+        // Idle first. Some characters have no plain Stand1 (Fuludelisi,
+        // AimisiGD): falling back to the first clip alphabetically opened them
+        // mid-attack (Attack01, Burst01). Plain Stand2 is the idle loop there;
+        // Stand1_Action0x is a one-off fidget.
+        const preferred = ['Stand1', 'Stand2'].find((n) => clipNames.includes(n))
+          ?? clipNames.find((n) => /^Stand/i.test(n))
+          ?? clipNames.find((n) => /Idle/i.test(n))
+          ?? clipNames.find((n) => !/Attack|Burst|Skill/i.test(n))
+          ?? clipNames[0];
         play(requested ?? preferred, startAt);
         if (params.has('paused')) { mixer.timeScale = 0; button.textContent = 'play'; }
       } else {
