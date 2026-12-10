@@ -74,9 +74,16 @@ function resolveTextures(materialName) {
         // (outfits rendered blank white) or T_5XingStar_D (the rarity-star
         // effect, rendered as red and rainbow cloth). Placeholder textures are
         // skipped wherever they turn up.
-        const pick = (...refs) => refs.map(textureNameFromRef)
+        // Effect materials (Fx01, ...) have no MainTex: their albedo sits in
+        // BaseCol, while PM_Diffuse points at an overlay such as T_Textbook_FX
+        // (white glyphs on black). The material's own T_<stem>_D, wherever it
+        // is listed, beats any shared *_FX texture.
+        const pick = (...refs) => refs.map((r) => (typeof r === 'string' ? r : textureNameFromRef(r)))
           .find((n) => n && !/^T_DefaultColor/i.test(n)) ?? null;
-        const diffName = pick(tex.MainTex, tex.PM_Diffuse);
+        const own = Object.values(tex).map(textureNameFromRef)
+          .find((n) => n && n.toLowerCase() === `t_${materialName.replace(/^MI_/i, '')}_d`.toLowerCase());
+        const notFx = (r) => { const n = textureNameFromRef(r); return n && !/_FX$/i.test(n) ? r : null; };
+        const diffName = pick(tex.MainTex, tex.BaseCol, tex.BaseColor, own, notFx(tex.PM_Diffuse), tex.PM_Diffuse);
         const normName = pick(tex.Normal_Roughness_Metallic, tex.PM_Normals);
         const diffuse = diffName ? findTexture(`${diffName}.png`) : null;
         const normal = normName ? findTexture(`${normName}.png`) : null;

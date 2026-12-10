@@ -50,6 +50,12 @@
   หรือ `T_5XingStar_D` (เอฟเฟกต์ดาว → แดง/รุ้ง) แก้ให้ใช้ `MainTex` ก่อน และข้าม `T_DefaultColor*`
   rebuild `_textured.glb` ทั้ง 75 ตัวใน `exports/roles` แล้ว (`exports/changli` ไม่ต้อง: ช่องตรงกันอยู่แล้ว)
   contact sheet: `exports/cmp/sheet_all_*.jpg` (ก่อนแก้) · `exports/cmp/sheet_fixed_*.jpg` (หลังแก้)
+  รอบ 2: วัสดุเอฟเฟกต์ (เช่น Aimisi `Fx01` = ฮาโล/หัวใจ/สายรัดข้อมือ) ไม่มี `MainTex` — albedo อยู่ใน `BaseCol`
+  ส่วน `PM_Diffuse` เป็น `T_Textbook_FX` (ตัวอักษรขาวบนดำ) ลำดับตอนนี้: MainTex → BaseCol/BaseColor →
+  `T_<ชื่อวัสดุ>_D` ที่อยู่ในลิสต์ → PM_Diffuse ที่ไม่ใช่ `*_FX` → PM_Diffuse
+  audit (เทียบ texture ที่เลือกกับ `T_<ชื่อวัสดุ>_D`) เหลือ 33 รายการ ทั้งหมดเป็น texture ที่ใช้ร่วมกันโดยตั้งใจ
+  (สกิน 2 ใช้หน้า/ตาของสกิน 1, `Face1`→`Face01_D`, Glass→`T_GlassHeightLight_D`) ข้อจำกัด: เอฟเฟกต์เคลื่อนไหว
+  (flow light, ตัวอักษรไหล) ของ shader เกมยังไม่มี แสดงแค่ albedo นิ่ง
 
 ## 0.0 อัปเดต 2026-12-10 — แก้ต้นเหตุสีเพี้ยน (ค่าในหัวข้อเก่าด้านล่างล้าสมัยแล้ว)
 
