@@ -63,36 +63,54 @@
     const spaceStage = params.get('bg') !== 'plain';
     if (params.get('ui') === '0') document.body.classList.add('clean');
 
+    // Diagnostic mode (COLOR_ANALYSIS_3D_MODEL_VIEWER.md §6, §11.6).
+    //   ?diag=unlit  base colour only: no lights, no toon ramp, no outline,
+    //                no bloom/grade, no tone mapping. What is left on screen is
+    //                texture x baseColorFactor, so a wrong colour here means the
+    //                texture, its colour space, vertex colours or the tint is
+    //                wrong -- not the lighting.
+    //   ?diag=lit    (default) the full reference look.
+    // The point is to answer "is the texture right?" before tuning any light.
+    const diag = params.get('diag') === 'unlit' ? 'unlit' : 'lit';
+    const unlitMode = diag === 'unlit';
+
     // Supersampling, on purpose: the maps top out at 2048 for the whole body, so
     // a close-up is limited by what the rasteriser draws, not by the textures.
     // Rendering at 1.5x and letting the browser downsample is what actually
     // cleans up the hair strands and the eyelashes. ?ss=1 for weak GPUs, ?ss=2
     // for stills.
     const ssFactor = Number(params.get('ss') ?? 1);
+    // Stills can afford a much larger buffer than the default; before this the
+    // pixel cap made ?ss=2 identical to ?ss=1 on a 1080p screen.
+    const maxPixels = ssFactor > 1 ? 9e6 : 4.2e6;
     const renderScale = Math.max(1, Math.min(
       devicePixelRatio * ssFactor,
       2.5,
-      // keep the drawing buffer under ~4.2 Mpx whatever the window is
-      Math.sqrt(4.2e6 / (innerWidth * innerHeight)),
+      Math.sqrt(maxPixels / (innerWidth * innerHeight)),
     ));
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(renderScale);
     renderer.setSize(innerWidth, innerHeight);
-    renderer.toneMapping = THREE.NeutralToneMapping;
-    // Calibrated against the character screen in m2-res_1080p.mp4: at 0.97 the
-    // skin and the coral hair clipped on their way through the tone map (the
-    // game's skin reads #ecb9ad, ours hit 255).
-    renderer.toneMappingExposure = 0.83;
+    renderer.toneMapping = unlitMode ? THREE.NoToneMapping : THREE.NeutralToneMapping;
+    // Exposure stays at 1. It used to sit at 1.95 to lift a render that the
+    // packed normal maps had pushed into the dark ramp band (see
+    // fixPackedNormals); with the normals fixed, any extra exposure only drives
+    // the skin and the sash into the tone map's shoulder, where Neutral
+    // desaturates them (the sash went pink, the skin went orange).
+    // Unlit diagnostics need exactly 1 as well, or they would scale the texture.
+    renderer.toneMappingExposure = 1;
     // The game shades the hair onto the face and the cloth onto the skin, which
     // is most of what makes its colours read so differently from a flat render.
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !unlitMode;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x05080f);
 
-    const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.001, 1000);
+    // Long lens, as on the resonator screen: at 32 degrees the head read big
+    // and the body short next to the game.
+    const camera = new THREE.PerspectiveCamera(20, innerWidth / innerHeight, 0.001, 1000);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
 
@@ -116,15 +134,19 @@
     composer.setSize(innerWidth, innerHeight);
     composer.addPass(new RenderPass(scene, camera));
 
-    const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.65, 0.82);
+    // The resonator screen glows softly around the hair, the skin and the
+    // dress; a lower threshold and wider radius give that haze.
+    const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.75, 0.66);
     composer.addPass(bloom);
 
     const gradePass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
-        uContrast: { value: 1.06 },
-        uSaturation: { value: 1.05 },
-        uVignette: { value: 0.16 },
+        uContrast: { value: 1.0 },
+        uSaturation: { value: 1.02 },
+        uVignette: { value: 0.10 },
+        // The game's blacks are hazed, not crushed: its black coat reads #3c3641.
+        uLift: { value: new THREE.Vector3(0.075, 0.07, 0.09) },
         uSharpen: { value: 0.55 },
         uTexel: { value: new THREE.Vector2(1 / (innerWidth * renderScale), 1 / (innerHeight * renderScale)) },
       },
@@ -140,6 +162,7 @@
         uniform float uContrast;
         uniform float uSaturation;
         uniform float uVignette;
+        uniform vec3 uLift;
         uniform float uSharpen;
         uniform vec2 uTexel;
         varying vec2 vUv;
@@ -165,6 +188,7 @@
           c = clamp(c + (c - blur) * uSharpen, 0.0, 1.0);
           vec2 d = vUv - 0.5;
           c *= 1.0 - uVignette * dot(d, d);
+          c = uLift + c * (1.0 - uLift);
           gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
         }
       `,
@@ -176,7 +200,10 @@
 
     const render = () => {
       syncHeadY();
-      composer.render();
+      // Unlit diagnostics go straight to the canvas: the composer's bloom and
+      // grade pass would alter the very colours being inspected.
+      if (unlitMode) renderer.render(scene, camera);
+      else composer.render();
     };
     window.__render = render;
     window.__composer = composer;
@@ -233,32 +260,35 @@
             // gradient is keyed to elevation (d.y) rather than the whole sphere.
             float y = d.y;
 
-            // Deep space: near-black zenith easing into a dim blue ambient at
-            // the horizon, like the resonator screens.
-            float ambient = 1.0 - smoothstep(-0.02, 0.42, y);
-            vec3 col = mix(vec3(0.006, 0.010, 0.024), vec3(0.020, 0.034, 0.066), ambient);
+            // Calibrated against the game's resonator screen
+            // (tools/measure/ref_resonator.png, 1920x1080, camera FOV 20 so the
+            // screen spans y = -0.17 .. +0.17). Measured background luma, top to
+            // bottom: ~30 at the top, a cloudy 40-60 band through the middle,
+            // then a teal mist rising from 55% height to ~225 at the bottom edge.
+            float zen = smoothstep(-0.02, 0.17, y);
+            vec3 col = mix(vec3(0.026, 0.034, 0.045), vec3(0.006, 0.007, 0.010), zen);
 
-            // Nebula wisps hanging behind the head and shoulders.
-            float band = smoothstep(-0.10, 0.04, y) * (1.0 - smoothstep(0.22, 0.36, y));
-            // Horizontally stretched sampling keeps the wisps streaky, not blobby.
-            vec3 nd = vec3(d.x * 1.5, d.y * 3.0, d.z * 1.5);
-            float n1 = fbm(nd * 1.9 + vec3(0.0, uTime * 0.006, uTime * 0.004));
-            float n2 = fbm(d * 4.6 - vec3(0.7, 1.3, 0.2));
-            float cloud = smoothstep(0.40, 0.80, n1 * 0.82 + n2 * 0.38);
-            vec3 cloudCol = mix(vec3(0.07, 0.20, 0.33), vec3(0.16, 0.17, 0.33), smoothstep(0.35, 0.75, n2));
-            col += cloudCol * cloud * band * 0.35;
-            // a few brighter cyan cores inside the thicker clouds
-            col += vec3(0.10, 0.28, 0.42) * pow(cloud, 3.0) * band * 0.25;
+            // Night clouds: broad, layered, blue-grey, covering the whole upper
+            // half instead of a thin nebula band.
+            float band = smoothstep(-0.14, -0.04, y) * (1.0 - smoothstep(0.20, 0.32, y));
+            // Horizontally stretched sampling keeps the clouds streaky, not blobby.
+            // The 20 degree lens magnifies the dome, so the noise runs at a
+            // higher frequency or the clouds blur into a flat haze.
+            vec3 nd = vec3(d.x * 1.4, d.y * 4.0, d.z * 1.4);
+            float n1 = fbm(nd * 5.5 + vec3(0.0, uTime * 0.006, uTime * 0.004));
+            float n2 = fbm(d * 12.0 - vec3(0.7, 1.3, 0.2));
+            float cloud = smoothstep(0.45, 0.75, n1 * 0.80 + n2 * 0.40);
+            vec3 cloudCol = mix(vec3(0.020, 0.022, 0.032), vec3(0.050, 0.056, 0.078), smoothstep(0.4, 0.8, n2));
+            col += cloudCol * cloud * band * 1.25;
+            // faint cyan/green aurora streaks in the thickest clouds
+            col += vec3(0.01, 0.05, 0.06) * pow(cloud, 3.0) * band * 0.3;
 
-            // Thin drifting veil just above the fog bank.
-            float veil = 1.0 - smoothstep(-0.16, 0.02, y);
-            float wisp = fbm(d * 1.7 + vec3(uTime * 0.02, 0.0, uTime * 0.01));
-            col += vec3(0.08, 0.13, 0.20) * veil * smoothstep(0.42, 0.85, wisp) * 0.45;
-
-            // Ground fog: a pale, luminous bank swallowing the lower screen.
-            float fog = 1.0 - smoothstep(-0.42, -0.05, y);
-            float mistNoise = 0.88 + 0.12 * noise3(d * 6.0 + vec3(0.0, 0.0, uTime * 0.02));
-            col += vec3(0.62, 0.68, 0.77) * pow(fog, 1.9) * 0.85 * mistNoise;
+            // Teal mist: rises from just below the horizon and goes nearly white
+            // at the bottom of the frame (#c7e2e4 at 90%, #d7e6e9 at 100%).
+            float fog = 1.0 - smoothstep(-0.17, 0.06, y);
+            float mistNoise = 0.92 + 0.08 * noise3(d * 6.0 + vec3(0.0, 0.0, uTime * 0.02));
+            vec3 fogCol = mix(vec3(0.15, 0.26, 0.34), vec3(0.50, 0.74, 0.78), smoothstep(0.68, 1.0, fog));
+            col = mix(col, fogCol * mistNoise, pow(fog, 1.15));
 
             // Sparse star field, hidden where the fog takes over.
             vec3 sp = d * 260.0;
@@ -269,7 +299,7 @@
               float size = mix(0.07, 0.26, fract(rnd * 91.7));
               float twinkle = 0.6 + 0.4 * sin(uTime * 1.6 + rnd * 60.0);
               float star = smoothstep(size, 0.0, length(f)) * twinkle;
-              col += vec3(0.80, 0.89, 1.0) * star * 1.5 * smoothstep(-0.05, 0.07, y);
+              col += vec3(0.80, 0.89, 1.0) * star * 1.5 * (1.0 - smoothstep(0.1, 0.8, fog));
             }
 
             gl_FragColor = vec4(col, 1.0);
@@ -300,7 +330,9 @@
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
-      opacity: 0.1,
+      // Faint: with the 20 degree lens this sprite covers most of the frame,
+      // and stronger it hazed the whole sky cyan.
+      opacity: 0.035,
     }));
     aura.scale.setScalar(2.2);
 
@@ -323,20 +355,27 @@
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
-      opacity: 0.05,
+      opacity: 0.02,
     }));
 
-    if (spaceStage) {
+    // Unlit diagnostics show the model on a flat mid-grey: a dark or coloured
+    // backdrop would bias the eye (and any pixel sampling) about the texture.
+    if (unlitMode) {
+      scene.background = new THREE.Color(0x808080);
+    } else if (spaceStage) {
       scene.add(sky, aura, floorGlow, mist);
       scene.background = null;
     }
 
-    // Game-screen lighting: a warm key from the front and an equally warm, much
-    // weaker fill. The game keeps skin shadows pink, not blue, so a cool fill
-    // would grey the face out. The cool silhouette light is done in the
-    // character shader, not with another directional light.
-    const key = new THREE.DirectionalLight(0xfff2e8, 2.25);
-    key.position.set(2.2, 3.4, 3.6);
+    // Game-screen lighting, measured against m2-res_1080p.mp4: white key and
+    // fill, and a strong, very slightly cool ambient. The textures already carry
+    // the warm skin and the painted shadows; warm lights on top pushed the skin
+    // to S85 (the game is ~S55) and turned the blue-white dress lavender.
+    // The game's shading is flat and soft, hence ambient ~= key.
+    // Unlit diagnostics add no lights at all: MeshBasicMaterial ignores them,
+    // and leaving them in the scene would only invite the wrong conclusion.
+    const key = new THREE.DirectionalLight(0xffffff, 1.45);
+    key.position.set(-2.2, 3.4, 3.6);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     key.shadow.bias = -0.0004;
@@ -348,25 +387,24 @@
     key.shadow.camera.top = 1.8;
     key.shadow.camera.bottom = -1.8;
     key.target.position.set(0, 1.1, 0);
-    scene.add(key, key.target);
 
-    const fill = new THREE.DirectionalLight(0xffe9e4, 0.45);
-    fill.position.set(-3, 1.2, 2.5);
-    scene.add(fill);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.3);
+    fill.position.set(3, 1.2, 2.5);
 
-    // Warm bounce so the skin under the chin and the red cloth do not go cold.
-    const bounce = new THREE.DirectionalLight(0xffd6b8, 0.16);
-    bounce.position.set(0.4, -0.6, 2.4);
-    scene.add(bounce);
-
-    scene.add(new THREE.AmbientLight(0xfff0ea, 0.25));
+    if (!unlitMode) {
+      scene.add(key, key.target);
+      scene.add(fill);
+      scene.add(new THREE.AmbientLight(0xf2f5ff, 1.1));
+    }
 
     // ---------------------------------------------------------- character
     // Inked silhouette. Back faces only, pushed a few millimetres along their
     // normals: from the front the shell hides behind the character and only its
     // edge shows, which is the dark line the game draws around everything.
     function makeOutline(thickness) {
-      const material = new THREE.MeshBasicMaterial({ color: 0x1c1016, side: THREE.BackSide });
+      // Warm dark brown rather than near-black: the game's ink line reads as a
+      // deep shade of whatever it wraps, not as a black cut-out.
+      const material = new THREE.MeshBasicMaterial({ color: 0x3a262b, side: THREE.BackSide });
       material.onBeforeCompile = (shader) => {
         shader.uniforms.uOutline = { value: thickness };
         shader.vertexShader = shader.vertexShader
@@ -379,7 +417,7 @@
             '#include <begin_vertex>',
             `#include <begin_vertex>
               float oDist = -(modelViewMatrix * vec4(position, 1.0)).z;
-              float oPush = uOutline * clamp(oDist / 0.42, 0.55, 3.0);
+              float oPush = uOutline * clamp(oDist / 0.42, 0.55, 2.2);
               transformed += normal * oPush;`,
           )
           // The shell grows along the surface normal, so it also creeps towards
@@ -399,8 +437,14 @@
 
     // Hair cards are thin and numerous, so the same thickness that suits the
     // dress turns the fringe into a black mass.
-    const outlineMaterial = makeOutline(0.0016);
-    const hairOutlineMaterial = makeOutline(0.0007);
+    // Thinner than before: at 0.0016 the hull of the inner dress layers poked
+    // through as black ragged lines along the hem and the shoulders.
+    const outlineMaterial = makeOutline(0.0007);
+    const hairOutlineMaterial = makeOutline(0.0005);
+    // The fringe cards hang 1–2 mm off the skin, so the hair's 1.1 mm hull also
+    // lands on the forehead: those rims merged into a grey patch the game does
+    // not have. A hairline shell inks the strand edges without covering skin.
+    const bangsOutlineMaterial = makeOutline(0.00035);
     // The face is a single shell with a mouth cavity, so its hull is barely
     // thicker than the surface — just enough to ink the jaw and the lips.
     const faceOutlineMaterial = makeOutline(0.0003);
@@ -409,15 +453,16 @@
     // the silhouette, so PBR is replaced with a toon material carrying that
     // rim (and, for the long hair, the blue gradient on its tips).
 
-    // Three.js samples the ramp at dot(N,L) * 0.5 + 0.5, so only the second
-    // half of the texture is ever used. Cloth keeps 4 readable cel bands but the
-    // lit ones sit high: the dress is bright with deep blue folds, not grey.
-    // Eight soft steps rather than four hard ones: the game's character shader
-    // shades with a gentle terminator, and the exported maps already carry the
-    // painted shadows, so heavy banding only doubled them up.
-    const toonRamp = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0, 142, 160, 176, 190, 200, 209, 217, 225, 232, 238, 244, 250]), 16, 1, THREE.RedFormat);
-    toonRamp.minFilter = THREE.NearestFilter;
-    toonRamp.magFilter = THREE.NearestFilter;
+    // Three.js samples the ramp at dot(N,L) * 0.5 + 0.5: the first half is the
+    // side facing away from the key, the second half the lit side.
+    // Two tones with a soft, linearly filtered terminator at dot(N,L) ~ 0, the
+    // way the game's character shader reads: the old four hard bands
+    // (0/110/190/255) striped the dress and dropped the back side to black.
+    // The shadow tone stays fairly high because the ambient fills it anyway
+    // and the exported maps already carry the painted shadows.
+    const toonRamp = new THREE.DataTexture(new Uint8Array([120, 120, 120, 120, 120, 120, 125, 150, 215, 250, 255, 255, 255, 255, 255, 255]), 16, 1, THREE.RedFormat);
+    toonRamp.minFilter = THREE.LinearFilter;
+    toonRamp.magFilter = THREE.LinearFilter;
     toonRamp.generateMipmaps = false;
     toonRamp.needsUpdate = true;
 
@@ -435,9 +480,9 @@
 
     // Hair shades down to a deep maroon: the game's hair shadows are darker than
     // the cloth's, which keeps the coral from turning into flat pink.
-    const hairRamp = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 46, 78, 116, 152, 182, 208, 230, 248]), 16, 1, THREE.RedFormat);
-    hairRamp.minFilter = THREE.NearestFilter;
-    hairRamp.magFilter = THREE.NearestFilter;
+    const hairRamp = new THREE.DataTexture(new Uint8Array([95, 95, 95, 95, 95, 95, 100, 130, 205, 245, 255, 255, 255, 255, 255, 255]), 16, 1, THREE.RedFormat);
+    hairRamp.minFilter = THREE.LinearFilter;
+    hairRamp.magFilter = THREE.LinearFilter;
     hairRamp.generateMipmaps = false;
     hairRamp.needsUpdate = true;
 
@@ -448,9 +493,9 @@
       // hair is only nudged warm — a violet tint here is what turned the whole
       // head pink-mauve. Shadows stay coral (warm multiplier) instead of taking
       // the cloth's blue ambient.
-      if (/Bangs/.test(name)) return { rim: 0.12, grade: 1.0, tint: new THREE.Color(1.04, 1.11, 1.13), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.95, tipLow: -0.08, tipHigh: 0.02, strand: 1.0, pastel: 0.35 };
-      if (/Hair/.test(name)) return { rim: 0.12, grade: 1.0, tint: new THREE.Color(1.04, 1.11, 1.13), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.95, tipLow: -0.46, tipHigh: -0.22, strand: 1.0, pastel: 0.35 };
-      if (/Face/.test(name)) return { rim: 0.2, grade: 1.0, tint: new THREE.Color(1.0, 1.06, 1.12), cool: 0.0, pale: 0.0, blue: 0.0, tip: 0.0 };
+      if (/Bangs/.test(name)) return { rim: 0.3, grade: 1.0, tint: new THREE.Color(1.12, 1.08, 1.05), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.5, tipLow: -0.08, tipHigh: 0.02, strand: 1.0, pastel: 0.45 };
+      if (/Hair/.test(name)) return { rim: 0.3, grade: 1.0, tint: new THREE.Color(1.12, 1.08, 1.05), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.5, tipLow: -0.46, tipHigh: -0.22, strand: 1.0, pastel: 0.45 };
+      if (/Face/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.0, pale: 0.0, blue: 0.0, tip: 0.0, skin: 0.3 };
       if (/Eye/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.0, pale: 0.0, blue: 0.0, tip: 0.0 };
       // "Up" carries the white dress *and* the skin, so the ice-blue cast is
       // applied by a low-saturation mask in the shader (uBlue) rather than a
@@ -458,19 +503,54 @@
       // "Up" carries the dress and the skin, and the skin in the game sits on
       // the cool side even in shadow — pink-mauve, not tan — so it takes a
       // stronger lavender ambient than the rest of the outfit.
-      if (/Up/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.6, coolTint: new THREE.Color(0.88, 0.99, 1.13), pale: 0.5, blue: 1.0, tip: 0.0 };
-      if (/Down/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.5, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 1.0, tip: 0.0 };
-      return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.5, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 1.0, tip: 0.0 };
+      if (/Up/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.18, coolTint: new THREE.Color(0.86, 1.0, 1.12), pale: 0.4, blue: 0.8, neutral: 0.75, tip: 0.0, skin: 0.45 };
+      if (/Down/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.24, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 0.8, neutral: 0.55, tip: 0.0, skin: 0.45 };
+      return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.24, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 0.7, neutral: 0.55, tip: 0.0 };
     }
 
     // Hair shaders that need the head's height every frame, so the tip band
     // follows the body instead of the world (a crouch would flood the crown).
     const tipShaders = [];
 
+    // The Up/Down/Cloth "normal" maps are Unreal packed maps: RG hold the
+    // tangent-space normal, but B and A carry other masks (B averages ~0.2,
+    // where a real normal map sits near 1.0). three.js reads xyz straight, so
+    // those surfaces got a normal pointing *into* the body: the toon ramp
+    // dropped them into its dark band and the rim term (1 - N·V) went to full
+    // strength, washing the black coat, the red sash and the stockings into
+    // the same pale blue-grey. Rebuilding z from xy is correct for every map
+    // (a proper normal map is unit length, so it comes back unchanged).
+    function fixPackedNormals(fragmentShader) {
+      const chunk = THREE.ShaderChunk.normal_fragment_maps.replace(
+        'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+        `vec3 mapN = vec3( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0, 0.0 );
+	mapN.z = sqrt( max( 1.0 - dot( mapN.xy, mapN.xy ), 0.0 ) );`,
+      );
+      return fragmentShader.replace('#include <normal_fragment_maps>', chunk);
+    }
+
     function celMaterial(source, name) {
+      // Diagnostic unlit: the texture as-is, no ramp, no rim, no grading, no
+      // lighting. This is the §6 step-1 view ("is the texture assigned and
+      // tinted correctly?") and it must stay free of every look-dev decision.
+      if (unlitMode) {
+        const flat = new THREE.MeshBasicMaterial({
+          map: source.map,
+          color: source.color ? source.color.clone() : new THREE.Color(0xffffff),
+          side: source.side,
+          transparent: source.transparent,
+          opacity: source.opacity,
+          alphaTest: source.alphaTest,
+        });
+        flat.name = name;
+        if (flat.map) flat.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        return flat;
+      }
       const g = gradeFor(name);
       const cel = new THREE.MeshToonMaterial({
         map: source.map,
+        normalMap: source.normalMap,
+        normalScale: source.normalScale ? source.normalScale.clone() : new THREE.Vector2(1, 1),
         color: source.color,
         gradientMap: /Face|Eye/.test(name) ? faceRamp : /Hair|Bangs/.test(name) ? hairRamp : toonRamp,
         side: source.side,
@@ -482,6 +562,20 @@
       // Fabric and hair are seen at grazing angles most of the time; without
       // anisotropic filtering the 2048 maps smear into mush near the hem.
       if (cel.map) cel.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      // Hair and bangs share one 2K island for the whole head, so at a
+      // close-up the strands are magnified past their texel budget. A small
+      // push on the normal map restores the strand relief; past ~1.15 the
+      // highlights blow out and the coral turns milky.
+      if (/Hair|Bangs/.test(name) && cel.normalScale) cel.normalScale.set(1.15, 1.15);
+      // The export ships 2K normal maps; the toon replacement used to drop them,
+      // which is why the cloth and the leather read as flat untextured colour.
+      if (cel.normalMap) cel.normalMap.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      // Eyes in anime rendering should stay luminous and expressive, not crushed
+      // into shadow by downward directional lighting.
+      if (/Eye/.test(name)) {
+        cel.emissive = new THREE.Color(0.35, 0.35, 0.35);
+        cel.emissiveMap = source.map;
+      }
 
       // The five-point star on the sternum is a dark decal, but the export
       // flattened its alpha channel: the transparent surround came through as
@@ -518,7 +612,9 @@
         // outline off the nebula, weak enough to leave the lavender tips cool.
         shader.uniforms.uRimColor = { value: new THREE.Color(0xb9d4f6) };
         shader.uniforms.uRimStrength = { value: g.rim };
-        shader.uniforms.uTipColor = { value: new THREE.Color(0x5f68c8) };
+        // Icy blue-white, as in m2-res_1080p.mp4; 0x6a6f9e at 0.9 turned the
+        // braids and the ends periwinkle.
+        shader.uniforms.uTipColor = { value: new THREE.Color(0xa9b9e4) };
         shader.uniforms.uTipAmount = { value: g.tip };
         // tipLow/tipHigh are heights relative to the head joint (metres) where
         // the lavender wash takes over, read off the strand ends — the exported
@@ -538,14 +634,24 @@
         shader.uniforms.uStrand = { value: g.strand ?? 0 };
         shader.uniforms.uPastel = { value: g.pastel ?? 0 };
         shader.uniforms.uBlue = { value: g.blue ?? 0 };
-        shader.uniforms.uCrimson = { value: /Face|Eye|Hair|Bangs/.test(name) ? 0.0 : 1.0 };
+        shader.uniforms.uNeutral = { value: g.neutral ?? 0 };
+        shader.uniforms.uSkin = { value: g.skin ?? 0 };
+        // Off: the exported sash already reads #dd3825 unlit, and once the
+        // normals were fixed the boost only reddened the skin on Up (skin sits at
+        // r/max(g,b) ~ 1.3, inside the mask). Kept as a knob.
+        shader.uniforms.uCrimson = { value: 0.0 };
+        shader.uniforms.uCrimsonTint = { value: g.crimsonTint ?? new THREE.Color(0.92, 0.18, 0.22) };
+        // Tint of the ambient-only (shadowed) light. The ambient is slightly
+        // cool for the dress, but on the face the fringe shadow then reads
+        // grey; the game keeps it a warm rose.
+        shader.uniforms.uShadeTint = { value: new THREE.Color(...(/Face/.test(name) ? [1.06, 0.9, 0.93] : [1, 1, 1])) };
         cel.userData.shader = shader;
 
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying float vHairY;\nuniform float uHeadY;')
           .replace('#include <skinning_vertex>', '#include <skinning_vertex>\n\tvHairY = transformed.y - uHeadY;');
 
-        shader.fragmentShader = shader.fragmentShader
+        shader.fragmentShader = fixPackedNormals(shader.fragmentShader)
           .replace('#include <common>', `#include <common>
             varying float vHairY;
             uniform vec3 uRimColor;
@@ -559,8 +665,12 @@
             uniform float uCool;
             uniform float uPale;
             uniform float uCrimson;
+            uniform vec3 uCrimsonTint;
+            uniform vec3 uShadeTint;
             uniform vec3 uCoolTint;
             uniform float uBlue;
+            uniform float uNeutral;
+            uniform float uSkin;
             uniform float uMetal;
             uniform float uStrand;
             uniform float uPastel;
@@ -571,7 +681,7 @@
             // any of the grading below can tint them.
             float rawMax = max(max(diffuseColor.r, diffuseColor.g), diffuseColor.b);
             float rawSat = (rawMax - min(min(diffuseColor.r, diffuseColor.g), diffuseColor.b)) / max(rawMax, 1e-4);
-            vStrand = smoothstep(0.60, 0.78, gradeLuma) * (1.0 - smoothstep(0.08, 0.22, rawSat));
+            vStrand = smoothstep(0.55, 0.72, gradeLuma) * (1.0 - smoothstep(0.18, 0.34, rawSat));
             diffuseColor.rgb = clamp(mix(vec3(gradeLuma), diffuseColor.rgb, uGrade), 0.0, 1.0);
             // Near-neutral fabric: lift it so the dress stays pale blue, not grey.
             float paleMax = max(max(diffuseColor.r, diffuseColor.g), diffuseColor.b);
@@ -579,21 +689,38 @@
             float paleMask = (1.0 - smoothstep(0.06, 0.24, paleSat)) * smoothstep(0.35, 0.6, gradeLuma);
             diffuseColor.rgb *= 1.0 + paleMask * uPale;
             // The exported fabric albedo is warm white; the game's is ice blue.
-            diffuseColor.rgb *= mix(vec3(1.0), vec3(1.06, 1.10, 0.92), paleMask * uBlue);
+            // Shift to cyan-ice blue (H~210): Green and Blue lifted, Red down slightly.
+            diffuseColor.rgb *= mix(vec3(1.0), vec3(0.92, 1.05, 1.14), paleMask * uBlue);
+            // The exported cloth albedo carries a lavender cast the game's white
+            // dress does not have (measured #bfbac9 against a #cdcacd target).
+            // uCool cannot fix it: the cast is in the map, not in the lighting,
+            // so the pale fabric is pulled towards its own luma instead.
+            float paleLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(paleLuma), paleMask * uNeutral);
+            // Skin in the live resonator screen is porcelain (#f7e5de on the
+            // thigh), paler than the albedo's peach. Warm, light, moderately
+            // saturated texels only, so the red sash and coral hair are untouched.
+            float skinMask = step(diffuseColor.b, diffuseColor.g) * step(diffuseColor.g, diffuseColor.r)
+              * smoothstep(0.08, 0.16, paleSat) * (1.0 - smoothstep(0.38, 0.5, paleSat))
+              * smoothstep(0.45, 0.6, gradeLuma);
+            diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(paleLuma), diffuseColor.rgb, 0.55) * 1.04, skinMask * uSkin);
             // Pewter fittings are neutral and mid-tone: the game's hardware is
             // blue-grey, not warm grey. Cloth (high luma) and skin (saturated)
             // fall outside the mask.
             float metalMask = (1.0 - smoothstep(0.05, 0.20, paleSat))
               * smoothstep(0.28, 0.42, gradeLuma)
-              * (1.0 - smoothstep(0.80, 0.92, gradeLuma));
+              * (1.0 - smoothstep(0.55, 0.70, gradeLuma));
             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.56, 0.69, 1.00), metalMask * uMetal);
             // Shaded cloth picks up the resonator's blue-lavender ambient.
             diffuseColor.rgb *= mix(vec3(1.0), uCoolTint, uCool * (1.0 - gradeLuma));
             // The crimson sash/ribbons are far more saturated in game than the
-            // exported albedo, which is a soft coral red.
+            // exported albedo, which is a soft coral red. Deepen and saturate with uCrimsonTint.
             float crimson = smoothstep(1.25, 1.7, diffuseColor.r / max(max(diffuseColor.g, diffuseColor.b), 1e-4));
-            diffuseColor.rgb *= mix(vec3(1.0), vec3(1.02, 0.75, 0.60), crimson * uCrimson);
-            diffuseColor.rgb *= uTint;
+            diffuseColor.rgb *= mix(vec3(1.0), uCrimsonTint, crimson * uCrimson);
+            // The warm hair tint must not reach the pale strands: in the game
+            // those stay cool (lavender-white), and tinting them turned the
+            // outer locks peach. uStrand gates the protection to the hair.
+            diffuseColor.rgb *= mix(vec3(1.0), uTint, 1.0 - vStrand * uStrand * 0.85);
             // The hair map is 13% pale grey strands and the game lets them read
             // as ice against the coral; the ramp and the warm key used to drown
             // them, so they are restored from the albedo mask instead of from
@@ -610,9 +737,18 @@
             // before lighting floods it back out.
             vec3 tipCol = uTipColor * (0.6 + 1.0 * gradeLuma);
             diffuseColor.rgb = mix(diffuseColor.rgb, tipCol, tip);`)
+          .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+            reflectedLight.indirectDiffuse *= uShadeTint;`)
           .replace('#include <opaque_fragment>', `// Pale cool edge on the silhouette, the game's "outline".
             float rim = 1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
-            outgoingLight += uRimColor * pow(rim, 4.0) * uRimStrength;
+            // Edges facing up take a warm coral instead: the resonator screen
+            // rims the crown and the shoulder line in red, and the bloom turns
+            // it into the soft halo around the hair. Done here rather than with
+            // a back light, because a toon ramp never drops a light to zero and
+            // a light from behind tinted the whole front of the body red.
+            float rimUp = smoothstep(0.15, 0.75, normalize(normal).y);
+            vec3 rimCol = mix(uRimColor, vec3(1.0, 0.50, 0.42), rimUp);
+            outgoingLight += rimCol * pow(rim, 3.0) * uRimStrength * (1.0 + 1.5 * rimUp);
             #include <opaque_fragment>`);
       };
 
@@ -624,12 +760,20 @@
     window.__renderer = renderer;
     window.__scene = scene;
     window.__camera = camera;
+    window.__controls = controls;
 
     let mixer = null;
+    let stepBlends = () => {};
     let followBone = null;
     let headBone = null;
+    // The exported Stand1 idle moves the sternum by ~2 mm, which reads as a
+    // statue. The game's idle has a visible breath, so the bust bones get a slow
+    // scale on top of whatever clip is playing. Scale is assigned (not
+    // accumulated) every frame, so it cannot drift away from the rig.
+    const breathBones = [];
     const headPoint = new THREE.Vector3();
     const followTarget = new THREE.Vector3();
+    let followOffset = null;
 
     // The lavender band is measured down from the head joint, which is the only
     // stable reference across clips: a run crouches 13 cm, a burst lifts the
@@ -645,6 +789,10 @@
     function updateFollow(instant) {
       if (!followBone || !document.getElementById('follow')?.checked) return;
       followBone.getWorldPosition(followTarget);
+      // The camera frames the chest, not the hips: keep whatever height the
+      // framing chose above the pelvis instead of snapping down to it.
+      if (!followOffset) followOffset = controls.target.clone().sub(followTarget);
+      followTarget.add(followOffset);
       const offset = camera.position.clone().sub(controls.target);
       controls.target.lerp(followTarget, instant ? 1 : 0.12);
       camera.position.copy(controls.target).add(offset);
@@ -652,14 +800,17 @@
     }
 
     function updateStage(time, instant) {
-      if (!spaceStage) return;
+      if (!spaceStage || unlitMode) return;
       sky.position.copy(camera.position);
       sky.material.uniforms.uTime.value = time;
 
       followTarget.copy(controls.target);
       aura.position.copy(followTarget).add(new THREE.Vector3(0, 0.25, 0));
-      // keep the glow behind the character, not in front of the camera
-      const back = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-0.9);
+      // Keep the glow behind the character. getWorldDirection() points from
+      // the camera into the scene, so "behind" is +dir. It used to be -dir,
+      // which put the additive sprite between the camera and the body and
+      // washed the sash pink and the hair pale.
+      const back = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(0.9);
       aura.position.add(back);
 
       // Mist sits two metres into the scene, low enough to hug the ground.
@@ -680,19 +831,28 @@
       const center = box.getCenter(new THREE.Vector3());
       const radius = Math.max(size.x, size.y, size.z);
 
-      camera.position.copy(center).add(new THREE.Vector3(0, size.y * 0.02, radius * 2.0));
+      // Resonator-screen framing: head near the top, cut at mid-thigh, the
+      // body turned a little to the camera's left.
+      const frameTarget = new THREE.Vector3(center.x, box.min.y + size.y * 0.71, center.z);
+      const yaw = 0.12;
+      camera.position.copy(frameTarget).add(new THREE.Vector3(
+        Math.sin(yaw) * size.y * 2.0, size.y * 0.03, Math.cos(yaw) * size.y * 2.0));
       camera.near = radius / 1000;
       camera.far = radius * 20;
       camera.updateProjectionMatrix();
-      controls.target.copy(center).add(new THREE.Vector3(0, size.y * 0.02, 0));
+      controls.target.copy(frameTarget);
       controls.update();
 
       followBone = root.getObjectByName('Bip001Pelvis') ?? root;
       headBone = root.getObjectByName('Bip001Head') ?? null;
+      // The stage sprites are sized from the model, so they have to wait for it.
       floorGlow.scale.setScalar(size.y * 0.9);
       aura.scale.setScalar(size.y * 1.15);
       mist.scale.set(size.y * 3.4, size.y * 1.35, 1);
-
+      for (const name of ['L_ChestBone01', 'R_ChestBone01', 'L_ChestBone02', 'R_ChestBone02']) {
+        const bone = root.getObjectByName(name);
+        if (bone) breathBones.push(bone);
+      }
       let triangles = 0;
       const materials = new Set();
       root.traverse((o) => {
@@ -702,7 +862,11 @@
         // culls the whole body. Always draw them.
         o.frustumCulled = false;
         o.castShadow = true;
-        o.receiveShadow = true;
+        // The body does not self-shadow: the key light models the form and a
+        // hard hair shadow across the chest is not in the game. The face is the
+        // exception: the soft shade the fringe drops on the forehead and the
+        // eyes is a big part of the game's anime look.
+        o.receiveShadow = [].concat(o.material).some((m) => /Face/.test(m.name || ''));
         const count = o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count;
         triangles += count / 3;
         const sources = [].concat(o.material);
@@ -717,9 +881,18 @@
         // the normals. Skinning is applied by three as usual, so it follows the
         // rig. The face, eyes and the small star skip it: their shells are
         // larger than the feature they wrap and cover the mouth and irises.
+        // Unlit diagnostics skip it too: the hull is a solid #1c1016 line and it
+        // would read as crushed black over the texture being inspected.
+        if (unlitMode) return;
         const matName = sources[0].name || '';
         if (/Eye|XingStar/.test(matName)) return;
-        const hull = /Hair|Bangs/.test(matName) ? hairOutlineMaterial : /Face/.test(matName) ? faceOutlineMaterial : outlineMaterial;
+        const hull = /Bangs/.test(matName)
+          ? bangsOutlineMaterial
+          : /Hair/.test(matName)
+            ? hairOutlineMaterial
+            : /Face/.test(matName)
+              ? faceOutlineMaterial
+              : outlineMaterial;
         const shell = o.isSkinnedMesh ? new THREE.SkinnedMesh(o.geometry, hull) : new THREE.Mesh(o.geometry, hull);
         if (o.isSkinnedMesh) {
           shell.bind(o.skeleton, o.bindMatrix);
@@ -748,16 +921,64 @@
           list.append(option);
         }
 
-        const play = (name, time = 0) => {
+        // Switching clips blends the old pose into the new one instead of
+        // snapping. `fade` is in seconds; 0 (or a paused mixer, which would
+        // never advance the blend) is a hard cut, as the capture tools expect.
+        // The weights are driven here rather than by crossFadeTo(): three.js
+        // fades always start from weight 1, so a second switch in the middle
+        // of a blend would pop the half-faded pose. Each action instead eases
+        // from the weight it has now, and the set is normalised to sum to 1
+        // (a total under 1 would mix in the bind pose).
+        const FADE = 0.45;
+        const blends = new Map(); // action -> { from, to, t, dur }
+        const used = new Set();
+        const play = (name, time = 0, fade = 0) => {
           const clip = gltf.animations.find((c) => c.name === name) ?? gltf.animations[0];
-          mixer.stopAllAction();
           const action = mixer.clipAction(clip);
           action.setLoop(document.getElementById('loop').checked ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-          action.play();
-          mixer.setTime(time);
+          action.clampWhenFinished = true;
+          const running = [...used].filter((a) => a.isRunning() && a !== action);
+          if (fade > 0 && running.length && mixer.timeScale > 0) {
+            const was = action.isRunning() ? action.getEffectiveWeight() : 0;
+            if (!action.isRunning()) {
+              action.reset();
+              action.time = time;
+              action.play();
+            }
+            action.setEffectiveWeight(was);
+            blends.set(action, { from: was, to: 1, t: 0, dur: fade });
+            for (const a of running) blends.set(a, { from: a.getEffectiveWeight(), to: 0, t: 0, dur: fade });
+          } else {
+            blends.clear();
+            mixer.stopAllAction();
+            action.reset();
+            action.play();
+            mixer.setTime(time);
+          }
+          used.add(action);
           list.value = clip.name;
           window.__currentClip = clip;
           return clip;
+        };
+        stepBlends = (dt) => {
+          if (!blends.size || mixer.timeScale === 0) return;
+          let total = 0;
+          const raw = new Map();
+          for (const [a, b] of blends) {
+            b.t = Math.min(b.t + dt, b.dur);
+            const k = b.t / b.dur;
+            const w = b.from + (b.to - b.from) * k * k * (3 - 2 * k);
+            raw.set(a, w);
+            total += w;
+          }
+          for (const [a, w] of raw) {
+            a.setEffectiveWeight(total > 0 ? w / total : w);
+            const b = blends.get(a);
+            if (b.t >= b.dur) {
+              blends.delete(a);
+              if (b.to === 0) a.stop();
+            }
+          }
         };
 
         window.__play = play;
@@ -770,12 +991,12 @@
           mixer.timeScale = scale;
           root.updateMatrixWorld(true);
           updateFollow(true);
-          updateStage(time, true);
+          updateStage(time);
           render();
         };
 
         bar.hidden = false;
-        list.addEventListener('change', () => play(list.value));
+        list.addEventListener('change', () => play(list.value, 0, FADE));
 
         const button = document.getElementById('playPause');
         button.addEventListener('click', () => {
@@ -794,7 +1015,8 @@
       document.getElementById('loading').remove();
       document.getElementById('hud').textContent =
         `${modelPath.split('/').pop()} · ${Math.round(triangles).toLocaleString()} tris · ` +
-        `${materials.size} materials · ${clipNames.length} animations`;
+        `${materials.size} materials · ${clipNames.length} animations` +
+        (unlitMode ? ' · DIAG unlit (base colour only)' : '');
     }, undefined, (error) => {
       document.getElementById('loading').textContent = 'load failed: ' + error;
       console.error(error);
@@ -813,10 +1035,18 @@
     renderer.setAnimationLoop(() => {
       const dt = clock.getDelta();
       const time = clock.elapsedTime;
-      if (mixer) mixer.update(dt);
+      if (mixer) {
+        stepBlends(dt);
+        mixer.update(dt);
+      }
+      if (breathBones.length) {
+        // ~4 s cycle: the chest fills and settles instead of pulsing.
+        const breath = 1 + 0.03 * Math.sin(time * 1.57);
+        for (const bone of breathBones) bone.scale.setScalar(breath);
+      }
       controls.update();
       updateFollow(false);
-      updateStage(time, false);
+      updateStage(time);
       render();
     });
   </script>

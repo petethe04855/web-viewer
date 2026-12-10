@@ -38,6 +38,8 @@ tools/UEBulkExport/
 # ==========================================
 # ป้องกัน Git บวมจากไฟล์ raw game textures, hdr, animations ขนาดใหญ่
 exports/
+# วิดีโออ้างอิงจากเกม (เช่น m2-res_1080p.mp4) — ใหญ่และเป็น asset ของเกม
+*.mp4
 
 # ==========================================
 # 6. Operating System & Editor Files

@@ -1,13 +1,28 @@
 // Minimal static file server so the viewer page can load the .glb through http
 // (three's GLTFLoader refuses file:// requests).
 //
-//   node scripts/serve.mjs [port]
+//   node scripts/serve.mjs [port] [root]
+//
+// Binds to 127.0.0.1 only: /__shot writes files to disk, so it must not be
+// reachable from the rest of the network. Set HOST=0.0.0.0 to override.
 import { createServer } from 'node:http';
 import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const root = resolve(process.argv[3] ?? process.cwd());
+const exportsDir = join(root, 'exports');
 const port = Number(process.argv[2] ?? 5177);
+const host = process.env.HOST ?? '127.0.0.1';
+// A 2592x1804 PNG data URL is ~10 MB; leave room for larger stills.
+const MAX_SHOT_BYTES = 64 * 1024 * 1024;
+const SHOT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg']);
+
+// True when `path` is `base` itself or somewhere below it. A plain
+// startsWith() would also accept a sibling such as "<root>2/".
+const isInside = (base, path) => {
+  const rel = relative(base, path);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -23,28 +38,52 @@ const TYPES = {
 };
 
 createServer((req, res) => {
-  const url = decodeURIComponent((req.url ?? '/').split('?')[0]);
+  let url;
+  try {
+    url = decodeURIComponent((req.url ?? '/').split('?')[0]);
+  } catch {
+    res.writeHead(400).end('bad request');
+    return;
+  }
 
   // Lets the page hand a canvas capture back to disk, so the render can be
   // inspected without a visible browser window.
   if (req.method === 'POST' && url === '/__shot') {
+    // ?name=sub/dir/file.png lets a capture session write numbered frames,
+    // but only below exports/ and only as an image.
+    const name = new URL(req.url ?? '/', 'http://localhost').searchParams.get('name') ?? 'changli-preview.png';
+    const target = resolve(exportsDir, name);
+    if (!isInside(exportsDir, target) || target === exportsDir || !SHOT_EXTENSIONS.has(extname(target).toLowerCase())) {
+      res.writeHead(400, { 'content-type': 'text/plain' }).end('name must be a .png/.jpg path inside exports/');
+      req.resume();
+      return;
+    }
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
+    let size = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      size += chunk.length;
+      if (size > MAX_SHOT_BYTES) {
+        aborted = true;
+        res.writeHead(413, { 'content-type': 'text/plain' }).end('capture too large');
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => {
+      if (aborted) return;
       const body = Buffer.concat(chunks).toString('utf8');
       const base64 = body.replace(/^data:image\/\w+;base64,/, '');
-      // ?name=sub/dir/file.png lets a capture session write numbered frames.
-      const name = new URL(req.url ?? '/', 'http://localhost').searchParams.get('name') ?? 'changli-preview.png';
-      const target = join(root, 'exports', name);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, Buffer.from(base64, 'base64'));
       res.writeHead(200, { 'content-type': 'text/plain' }).end(target);
     });
     return;
   }
-  const path = join(root, normalize(url === '/' ? '/viewer.html' : url).replace(/^([/\\])+/, ''));
+  const path = resolve(root, '.' + (url === '/' ? '/viewer.html' : url));
 
-  if (!path.startsWith(root)) {
+  if (!isInside(root, path)) {
     res.writeHead(403).end('forbidden');
     return;
   }
@@ -56,10 +95,22 @@ createServer((req, res) => {
 
     // Byte ranges keep <video> seekable; without them Chromium can only play
     // forward from the start of the file.
-    const [startText, endText] = (req.headers.range ?? '').replace(/^bytes=/, '').split('-');
     if (req.headers.range) {
-      const start = Number(startText) || 0;
-      const end = Math.min(Number(endText) || info.size - 1, info.size - 1);
+      const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range.trim());
+      let start;
+      let end;
+      if (match && match[1] !== '') {
+        start = Number(match[1]);
+        end = match[2] === '' ? info.size - 1 : Math.min(Number(match[2]), info.size - 1);
+      } else if (match && match[2] !== '') {
+        // Suffix range "bytes=-N": the last N bytes of the file.
+        start = Math.max(info.size - Number(match[2]), 0);
+        end = info.size - 1;
+      }
+      if (start === undefined || start > end || start >= info.size) {
+        res.writeHead(416, { 'content-range': `bytes */${info.size}` }).end();
+        return;
+      }
       res.writeHead(206, {
         'content-type': type,
         'content-range': `bytes ${start}-${end}/${info.size}`,
@@ -81,4 +132,4 @@ createServer((req, res) => {
   } catch {
     res.writeHead(404).end('not found');
   }
-}).listen(port, () => console.log(`http://localhost:${port}/`));
+}).listen(port, host, () => console.log(`http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/`));
