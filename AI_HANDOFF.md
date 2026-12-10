@@ -31,6 +31,26 @@
   ค่า weight ขับเองใน `stepBlends(dt)` (smoothstep + normalise ให้รวม = 1) ไม่ใช้ crossFadeTo เพราะมันเริ่มจาก weight 1
   ทำให้กดเปลี่ยนซ้อนกลาง fade แล้วกระตุก; ตอน pause หรือ fade=0 จะตัดทันที (shoot.js ใช้ทางนี้)
 
+- **หลายตัวละคร**: ค่าสีย้ายจาก `gradeFor()` ไป `characters/profiles.js` (`PROFILES`, `DEFAULT_PROFILE`, `profileFor`, `gradeOf`)
+  เลือกโปรไฟล์จาก path ของโมเดล (`match`), บังคับด้วย `?profile=`; dropdown ตัวละครใช้ `GET /__models` ใน serve.mjs
+  ตรวจแล้ว: Changli หลัง refactor ตรงกับก่อนหน้า pixel ต่อ pixel (diff max 0)
+  ระวัง: สีแบบ array ใน profile = linear, แบบเลข hex = sRGB (tipColor ต้องเป็น hex ไม่งั้นสีเพี้ยน)
+
+- **ค่ากลางให้ตัวละครอื่น (DEFAULT_PROFILE)**: ยกเฉพาะการแก้ที่มาจาก pipeline/แสงของเกม ไม่ใช่ดีไซน์ของ Changli:
+  faceShadeTint `(1.06,0.9,0.93)`, Face skin 0.3, ชุด/ร่างกาย (key `default`) cool 0.18 neutral 0.5 skin 0.35 metal 1;
+  XingStar/Fx/Alpha/Glass ไม่แต่งสี · สีผม, ชุดฟ้าน้ำแข็ง (blue), ปลายผม ยังเป็นของแต่ละตัว
+  key `Bang` (เดิม `Bangs`) + regex ใน viewer เป็น `/Hair|Bang/` เพราะบางโมเดลตั้งชื่อ `_Bang` (Chun)
+  โมเดลอื่นไม่มีคลิปอนิเมชั่น → `window.__frame` ไม่ถูกสร้าง, shoot.js ค้าง; ตอนแคปต้อง stub `__frame` เอง
+  แคปใน headless Chrome (swiftshader) ไม่ deterministic ระดับ byte — แคปซ้ำโค้ดเดิมก็ต่างกัน
+  ภาพก่อน/หลัง: `exports/cmp/multi/` (before_* / after_*) — ยังไม่ได้วัดเทียบภาพเกมของตัวอื่น
+  viewer สร้าง `window.__frame` ให้โมเดลที่ไม่มีคลิปแล้ว (ไม่ต้อง stub)
+
+- **texture ผิดช่อง (ต้นเหตุชุดแดงสด/รุ้ง และชุดขาวโพลน ~20 ตัว)**: `embed-textures.mjs` เคยเลือก `PM_Diffuse`
+  ก่อน `MainTex` แต่ `PM_Diffuse` เป็นค่าที่ CUE4Parse เดาเอง มักชี้ไป `T_DefaultColorWhite_Linear_D` (ขาวล้วน)
+  หรือ `T_5XingStar_D` (เอฟเฟกต์ดาว → แดง/รุ้ง) แก้ให้ใช้ `MainTex` ก่อน และข้าม `T_DefaultColor*`
+  rebuild `_textured.glb` ทั้ง 75 ตัวใน `exports/roles` แล้ว (`exports/changli` ไม่ต้อง: ช่องตรงกันอยู่แล้ว)
+  contact sheet: `exports/cmp/sheet_all_*.jpg` (ก่อนแก้) · `exports/cmp/sheet_fixed_*.jpg` (หลังแก้)
+
 ## 0.0 อัปเดต 2026-12-10 — แก้ต้นเหตุสีเพี้ยน (ค่าในหัวข้อเก่าด้านล่างล้าสมัยแล้ว)
 
 ต้นเหตุจริงมี 2 บั๊ก ค่าที่จูนกันมาก่อนหน้า (exposure 1.95, sky ×0.05, face tint 0.74, crimson boost)

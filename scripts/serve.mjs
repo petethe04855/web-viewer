@@ -6,7 +6,7 @@
 // Binds to 127.0.0.1 only: /__shot writes files to disk, so it must not be
 // reachable from the rest of the network. Set HOST=0.0.0.0 to override.
 import { createServer } from 'node:http';
-import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const root = resolve(process.argv[3] ?? process.cwd());
@@ -36,6 +36,41 @@ const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.mp4': 'video/mp4',
 };
+
+// Every character export under exports/, for the viewer's character picker.
+// An export folder usually holds three .glb files for one model (plain,
+// _textured, _animated); only the most complete one is listed.
+const GLB_RANK = { _animated: 3, _textured: 2, '': 1 };
+function listModels() {
+  const best = new Map();
+  const walk = (dir, depth) => {
+    if (depth > 14) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        // capture output, not models
+        if (entry.name !== 'cmp') walk(full, depth + 1);
+        continue;
+      }
+      if (extname(entry.name).toLowerCase() !== '.glb') continue;
+      const stem = entry.name.slice(0, -4);
+      const suffix = /_(animated|textured)$/.exec(stem)?.[0] ?? '';
+      const key = join(dir, stem.slice(0, stem.length - suffix.length));
+      const rank = GLB_RANK[suffix] ?? 0;
+      if ((best.get(key)?.rank ?? -1) < rank) {
+        best.set(key, { rank, path: relative(root, full).split('\\').join('/'), name: stem.slice(0, stem.length - suffix.length) });
+      }
+    }
+  };
+  walk(exportsDir, 0);
+  return [...best.values()].map(({ path, name }) => ({ path, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
 
 createServer((req, res) => {
   let url;
@@ -81,6 +116,11 @@ createServer((req, res) => {
     });
     return;
   }
+  if (req.method === 'GET' && url === '/__models') {
+    res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' }).end(JSON.stringify(listModels()));
+    return;
+  }
+
   const path = resolve(root, '.' + (url === '/' ? '/viewer.html' : url));
 
   if (!isInside(root, path)) {

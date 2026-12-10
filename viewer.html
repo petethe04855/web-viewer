@@ -26,7 +26,33 @@
       border-radius: 6px; padding: 3px 6px; font: inherit;
     }
     #animBar label { display: flex; gap: 6px; align-items: center; }
-    body.clean #hud, body.clean #animBar { display: none; }
+    #charBar {
+      position: fixed; top: 16px; right: 16px; font: 12px ui-monospace, monospace; color: #cfd6e4;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+    }
+    #charButton {
+      background: rgba(10, 16, 26, .72); color: #cfd6e4; border: 1px solid rgba(140, 200, 255, .28);
+      border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer;
+    }
+    #charButton:hover, #charButton[aria-expanded="true"] { border-color: rgba(140, 200, 255, .6); }
+    #charPanel {
+      min-width: 220px; max-height: 60vh; overflow: auto; padding: 6px; border-radius: 8px;
+      background: rgba(10, 16, 26, .86); border: 1px solid rgba(140, 200, 255, .18);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    #charPanel button {
+      text-align: left; background: #101826; color: #cfd6e4; border: 1px solid transparent;
+      border-radius: 6px; padding: 7px 10px; font: inherit; cursor: pointer;
+    }
+    #charPanel button:hover { border-color: rgba(140, 200, 255, .4); }
+    #charPanel button[aria-current="true"] { border-color: rgba(140, 200, 255, .7); background: #17243a; }
+    #charPanel button small { display: block; opacity: .55; margin-top: 2px; }
+    #charPanel p { margin: 4px 6px; opacity: .6; line-height: 1.5; max-width: 260px; }
+    /* the bars set display: flex, which would otherwise beat [hidden] */
+    [hidden] { display: none !important; }
+    /* narrow windows: drop the picker under the clip bar instead of on top of it */
+    @media (max-width: 720px) { #charBar { top: 64px; left: 16px; right: auto; align-items: flex-start; } }
+    body.clean #hud, body.clean #animBar, body.clean #charBar { display: none; }
   </style>
   <script type="importmap">
     {
@@ -40,8 +66,12 @@
 <body>
   <div id="loading">loading…</div>
   <div id="hud"></div>
+  <div id="charBar">
+    <button id="charButton" aria-expanded="false" aria-controls="charPanel">ตัวละคร ▾</button>
+    <div id="charPanel" hidden></div>
+  </div>
   <div id="animBar" hidden>
-    <select id="animList"></select>
+    <select id="animList" hidden></select>
     <button id="playPause">pause</button>
     <label><input id="loop" type="checkbox" checked /> loop</label>
     <label><input id="follow" type="checkbox" checked /> follow</label>
@@ -56,10 +86,79 @@
     import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
     import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+    import { profileFor, gradeOf } from './characters/profiles.js';
 
     const params = new URLSearchParams(location.search);
     const defaultModel = 'exports/changli/Client/Content/Aki/Character/Role/FemaleXL/ChangLi/R2T1ChangLiMd10011/Model/R2T1ChangLiMd10011_animated.glb';
     const modelPath = params.get('model') || defaultModel;
+    const profile = profileFor(modelPath, params.get('profile'));
+    window.__profile = profile;
+    const modelStem = modelPath.split('/').pop().replace(/(_animated|_textured)?\.glb$/i, '');
+    document.title = `${profile.id === 'default' ? modelStem : profile.label} — resonator stage`;
+
+    // Character picker: the server lists every export under exports/ (see
+    // scripts/serve.mjs, /__models). Picking one reloads the page with
+    // ?model=, which is simpler and leaks nothing compared with swapping the
+    // rig, its materials and shaders in place. On a server without that
+    // endpoint the panel still opens, showing the current model and a hint.
+    const labelFor = (path, fallback) => {
+      const p = profileFor(path);
+      return p.id === 'default' ? fallback : p.label;
+    };
+    const charButton = document.getElementById('charButton');
+    const charPanel = document.getElementById('charPanel');
+    charButton.textContent = `ตัวละคร: ${labelFor(modelPath, modelStem)} ▾`;
+    const openModel = (path) => {
+      if (path === modelPath) {
+        charPanel.hidden = true;
+        charButton.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      const next = new URLSearchParams(location.search);
+      next.set('model', path);
+      // a clip, a start time or a forced profile belong to the old model
+      next.delete('anim');
+      next.delete('t');
+      next.delete('profile');
+      location.search = next.toString();
+    };
+    const fillPanel = (models, listed) => {
+      charPanel.replaceChildren();
+      const all = models.some((m) => m.path === modelPath) ? models : [{ path: modelPath, name: modelStem }, ...models];
+      for (const m of all) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = labelFor(m.path, m.name);
+        const note = document.createElement('small');
+        note.textContent = m.name;
+        item.append(note);
+        if (m.path === modelPath) item.setAttribute('aria-current', 'true');
+        item.addEventListener('click', () => openModel(m.path));
+        charPanel.append(item);
+      }
+      const hint = document.createElement('p');
+      hint.textContent = listed
+        ? 'เพิ่มตัวละคร: วางไฟล์ .glb ไว้ใต้ exports/ แล้วกดปุ่มนี้อีกครั้ง'
+        : 'server นี้ยังไม่มีรายชื่อโมเดล: รีสตาร์ทด้วย npm run dev';
+      charPanel.append(hint);
+    };
+    const loadModels = () => fetch('/__models', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((models) => fillPanel(Array.isArray(models) ? models : [], Array.isArray(models)))
+      .catch(() => fillPanel([], false));
+    charButton.addEventListener('click', () => {
+      const open = charPanel.hidden;
+      charPanel.hidden = !open;
+      charButton.setAttribute('aria-expanded', String(open));
+      // re-read on every open so a freshly exported model shows up
+      if (open) loadModels();
+    });
+    addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !charPanel.hidden) {
+        charPanel.hidden = true;
+        charButton.setAttribute('aria-expanded', 'false');
+      }
+    });
     const spaceStage = params.get('bg') !== 'plain';
     if (params.get('ui') === '0') document.body.classList.add('clean');
 
@@ -486,27 +585,12 @@
     hairRamp.generateMipmaps = false;
     hairRamp.needsUpdate = true;
 
-    // Per-material grade, in one place so it can be compared against the game's
-    // own colour readout instead of being buried in the shader.
-    function gradeFor(name) {
-      // Coral hair: the exported albedo is already the right salmon, so the
-      // hair is only nudged warm — a violet tint here is what turned the whole
-      // head pink-mauve. Shadows stay coral (warm multiplier) instead of taking
-      // the cloth's blue ambient.
-      if (/Bangs/.test(name)) return { rim: 0.3, grade: 1.0, tint: new THREE.Color(1.12, 1.08, 1.05), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.5, tipLow: -0.08, tipHigh: 0.02, strand: 1.0, pastel: 0.45 };
-      if (/Hair/.test(name)) return { rim: 0.3, grade: 1.0, tint: new THREE.Color(1.12, 1.08, 1.05), cool: 0.45, coolTint: new THREE.Color(1.0, 0.86, 0.90), pale: 0.0, tip: 0.5, tipLow: -0.46, tipHigh: -0.22, strand: 1.0, pastel: 0.45 };
-      if (/Face/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.0, pale: 0.0, blue: 0.0, tip: 0.0, skin: 0.3 };
-      if (/Eye/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.0, pale: 0.0, blue: 0.0, tip: 0.0 };
-      // "Up" carries the white dress *and* the skin, so the ice-blue cast is
-      // applied by a low-saturation mask in the shader (uBlue) rather than a
-      // flat tint that would turn the arms blue too.
-      // "Up" carries the dress and the skin, and the skin in the game sits on
-      // the cool side even in shadow — pink-mauve, not tan — so it takes a
-      // stronger lavender ambient than the rest of the outfit.
-      if (/Up/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.18, coolTint: new THREE.Color(0.86, 1.0, 1.12), pale: 0.4, blue: 0.8, neutral: 0.75, tip: 0.0, skin: 0.45 };
-      if (/Down/.test(name)) return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.24, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 0.8, neutral: 0.55, tip: 0.0, skin: 0.45 };
-      return { rim: 0.2, grade: 1.0, tint: 0xffffff, cool: 0.24, coolTint: new THREE.Color(0.92, 0.95, 1.08), pale: 0.4, blue: 0.7, neutral: 0.55, tip: 0.0 };
-    }
+    // Per-material grade. The numbers live in characters/profiles.js, one
+    // entry per character, so they can be compared against the game's own
+    // colour readout and a new character does not inherit Changli's fixes.
+    const gradeFor = (name) => gradeOf(profile, name);
+    // Arrays are linear multipliers; a hex number is an sRGB colour.
+    const rgb = (v) => (Array.isArray(v) ? new THREE.Color(...v) : new THREE.Color(v));
 
     // Hair shaders that need the head's height every frame, so the tip band
     // follows the body instead of the world (a crouch would flood the crown).
@@ -552,7 +636,7 @@
         normalMap: source.normalMap,
         normalScale: source.normalScale ? source.normalScale.clone() : new THREE.Vector2(1, 1),
         color: source.color,
-        gradientMap: /Face|Eye/.test(name) ? faceRamp : /Hair|Bangs/.test(name) ? hairRamp : toonRamp,
+        gradientMap: /Face|Eye/.test(name) ? faceRamp : /Hair|Bang/.test(name) ? hairRamp : toonRamp,
         side: source.side,
         transparent: source.transparent,
         opacity: source.opacity,
@@ -566,7 +650,7 @@
       // close-up the strands are magnified past their texel budget. A small
       // push on the normal map restores the strand relief; past ~1.15 the
       // highlights blow out and the coral turns milky.
-      if (/Hair|Bangs/.test(name) && cel.normalScale) cel.normalScale.set(1.15, 1.15);
+      if (/Hair|Bang/.test(name) && cel.normalScale) cel.normalScale.set(1.15, 1.15);
       // The export ships 2K normal maps; the toon replacement used to drop them,
       // which is why the cloth and the leather read as flat untextured colour.
       if (cel.normalMap) cel.normalMap.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -612,39 +696,37 @@
         // outline off the nebula, weak enough to leave the lavender tips cool.
         shader.uniforms.uRimColor = { value: new THREE.Color(0xb9d4f6) };
         shader.uniforms.uRimStrength = { value: g.rim };
-        // Icy blue-white, as in m2-res_1080p.mp4; 0x6a6f9e at 0.9 turned the
-        // braids and the ends periwinkle.
-        shader.uniforms.uTipColor = { value: new THREE.Color(0xa9b9e4) };
+        shader.uniforms.uTipColor = { value: rgb(profile.tipColor) };
         shader.uniforms.uTipAmount = { value: g.tip };
         // tipLow/tipHigh are heights relative to the head joint (metres) where
         // the lavender wash takes over, read off the strand ends — the exported
         // albedo has no lavender gradient of its own.
-        shader.uniforms.uTipLow = { value: g.tipLow ?? 0 };
-        shader.uniforms.uTipHigh = { value: g.tipHigh ?? 0 };
+        shader.uniforms.uTipLow = { value: g.tipLow };
+        shader.uniforms.uTipHigh = { value: g.tipHigh };
         // Head height, so the band survives crouches and jumps; it stays level
         // with the world rather than following the bone's roll.
         shader.uniforms.uHeadY = { value: 1.4 };
         if (g.tip > 0) tipShaders.push(shader);
-        shader.uniforms.uTint = { value: new THREE.Color(g.tint) };
+        shader.uniforms.uTint = { value: rgb(g.tint) };
         shader.uniforms.uGrade = { value: g.grade };
         shader.uniforms.uCool = { value: g.cool };
-        shader.uniforms.uCoolTint = { value: g.coolTint ?? new THREE.Color(0.9, 0.95, 1.09) };
+        shader.uniforms.uCoolTint = { value: rgb(g.coolTint) };
         shader.uniforms.uPale = { value: g.pale };
-        shader.uniforms.uMetal = { value: /Up|Down|Cloth/.test(name) ? 1.0 : 0.0 };
-        shader.uniforms.uStrand = { value: g.strand ?? 0 };
-        shader.uniforms.uPastel = { value: g.pastel ?? 0 };
-        shader.uniforms.uBlue = { value: g.blue ?? 0 };
-        shader.uniforms.uNeutral = { value: g.neutral ?? 0 };
-        shader.uniforms.uSkin = { value: g.skin ?? 0 };
+        shader.uniforms.uMetal = { value: g.metal };
+        shader.uniforms.uStrand = { value: g.strand };
+        shader.uniforms.uPastel = { value: g.pastel };
+        shader.uniforms.uBlue = { value: g.blue };
+        shader.uniforms.uNeutral = { value: g.neutral };
+        shader.uniforms.uSkin = { value: g.skin };
         // Off: the exported sash already reads #dd3825 unlit, and once the
         // normals were fixed the boost only reddened the skin on Up (skin sits at
         // r/max(g,b) ~ 1.3, inside the mask). Kept as a knob.
         shader.uniforms.uCrimson = { value: 0.0 };
-        shader.uniforms.uCrimsonTint = { value: g.crimsonTint ?? new THREE.Color(0.92, 0.18, 0.22) };
+        shader.uniforms.uCrimsonTint = { value: new THREE.Color(0.92, 0.18, 0.22) };
         // Tint of the ambient-only (shadowed) light. The ambient is slightly
         // cool for the dress, but on the face the fringe shadow then reads
         // grey; the game keeps it a warm rose.
-        shader.uniforms.uShadeTint = { value: new THREE.Color(...(/Face/.test(name) ? [1.06, 0.9, 0.93] : [1, 1, 1])) };
+        shader.uniforms.uShadeTint = { value: rgb(/Face/.test(name) ? profile.faceShadeTint : [1, 1, 1]) };
         cel.userData.shader = shader;
 
         shader.vertexShader = shader.vertexShader
@@ -886,7 +968,7 @@
         if (unlitMode) return;
         const matName = sources[0].name || '';
         if (/Eye|XingStar/.test(matName)) return;
-        const hull = /Bangs/.test(matName)
+        const hull = /Bang/.test(matName)
           ? bangsOutlineMaterial
           : /Hair/.test(matName)
             ? hairOutlineMaterial
@@ -996,6 +1078,7 @@
         };
 
         bar.hidden = false;
+        list.hidden = false;
         list.addEventListener('change', () => play(list.value, 0, FADE));
 
         const button = document.getElementById('playPause');
@@ -1010,12 +1093,21 @@
         const preferred = clipNames.includes('Stand1') ? 'Stand1' : clipNames[0];
         play(requested ?? preferred, startAt);
         if (params.has('paused')) { mixer.timeScale = 0; button.textContent = 'play'; }
+      } else {
+        // Most exported characters have no clips. The capture tools
+        // (tools/measure/shoot.js) still need a frame hook to pose and render.
+        window.__frame = (time) => {
+          root.updateMatrixWorld(true);
+          updateFollow(true);
+          updateStage(time);
+          render();
+        };
       }
 
       document.getElementById('loading').remove();
       document.getElementById('hud').textContent =
         `${modelPath.split('/').pop()} · ${Math.round(triangles).toLocaleString()} tris · ` +
-        `${materials.size} materials · ${clipNames.length} animations` +
+        `${materials.size} materials · ${clipNames.length} animations · profile ${profile.id}` +
         (unlitMode ? ' · DIAG unlit (base colour only)' : '');
     }, undefined, (error) => {
       document.getElementById('loading').textContent = 'load failed: ' + error;

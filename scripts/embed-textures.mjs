@@ -6,7 +6,7 @@
 // CUE4Parse-Conversion writes material placeholders without image data; the
 // textures exist as separate PNGs, so they are appended here as new bufferViews.
 
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 
 const [glbPath, textureRoot, outArg] = process.argv.slice(2);
@@ -15,9 +15,7 @@ if (!glbPath || !textureRoot) {
   process.exit(1);
 }
 
-// Material suffix -> texture stem. WuWa's shader masks (_ID, _HM, _Switch_D) are
-// deliberately skipped: base colour and normal maps are what a generic PBR viewer
-// (and Blender's glTF importer) can actually use.
+// Fallback material suffix -> texture stem for models exported without MI_*.json.
 const TEXTURE_FOR_MATERIAL = {
   bangs: 'T_R2T1ChangLiMd10011Bangs',
   hair: 'T_R2T1ChangLiMd10011Hair',
@@ -27,7 +25,15 @@ const TEXTURE_FOR_MATERIAL = {
   cloth: 'T_R2T1ChangLiMd10011Cloth',
   eye: 'T_R2T1ChangLiMd10011Eye',
   '5xingstar': 'T_5XingStar',
+  '6xingstar': 'T_6XingStar',
 };
+
+function textureNameFromRef(ref) {
+  const obj = ref?.ObjectName;
+  if (typeof obj !== 'string') return null;
+  const m = /'([^']+)'/.exec(obj);
+  return m ? m[1] : null;
+}
 
 // Textures are scattered across shared folders (CommonTexture, ...), so index the
 // whole export tree by file name once instead of assuming they sit next to the model.
@@ -52,17 +58,56 @@ const binStart = 20 + jsonLen + 8;
 const binLen = buf.readUInt32LE(20 + jsonLen);
 let bin = buf.subarray(binStart, binStart + binLen);
 
+const glbDir = dirname(glbPath);
+
+function resolveTextures(materialName) {
+  // 1. Prefer the exported material JSON (`--materials` format) next to the .glb.
+  for (const candidate of [`${materialName}.json`, `MI_${materialName}.json`]) {
+    const jsonPath = join(glbDir, candidate);
+    if (!existsSync(jsonPath)) continue;
+    try {
+      const matJson = JSON.parse(readFileSync(jsonPath, 'utf8'));
+      const tex = matJson.Textures;
+      if (tex) {
+        // MainTex is what the WuWa toon shader samples. PM_Diffuse is
+        // CUE4Parse's guess and is often wrong: T_DefaultColorWhite_Linear_D
+        // (outfits rendered blank white) or T_5XingStar_D (the rarity-star
+        // effect, rendered as red and rainbow cloth). Placeholder textures are
+        // skipped wherever they turn up.
+        const pick = (...refs) => refs.map(textureNameFromRef)
+          .find((n) => n && !/^T_DefaultColor/i.test(n)) ?? null;
+        const diffName = pick(tex.MainTex, tex.PM_Diffuse);
+        const normName = pick(tex.Normal_Roughness_Metallic, tex.PM_Normals);
+        const diffuse = diffName ? findTexture(`${diffName}.png`) : null;
+        const normal = normName ? findTexture(`${normName}.png`) : null;
+        if (diffuse) return { diffuse, normal };
+      }
+    } catch { /* ignore malformed json */ }
+  }
+
+  // 2. Fallback: derive T_<name>_D / _N from material name (e.g. MI_R2T1JinxiMd10011Up).
+  const stem = materialName.replace(/^MI_/i, '');
+  const directDiff = findTexture(`T_${stem}_D.png`);
+  if (directDiff) {
+    return { diffuse: directDiff, normal: findTexture(`T_${stem}_N.png`) };
+  }
+
+  // 3. Last resort: Changli / shared suffix table.
+  const key = Object.keys(TEXTURE_FOR_MATERIAL).find((k) =>
+    materialName.toLowerCase().endsWith(k));
+  if (!key) return { diffuse: null, normal: null };
+  const mapped = TEXTURE_FOR_MATERIAL[key];
+  return {
+    diffuse: findTexture(`${mapped}_D.png`),
+    normal: findTexture(`${mapped}_N.png`),
+  };
+}
+
 // Which PNGs are needed, decided from the material names in the glb.
 const needed = new Map();
 for (const material of gltf.materials ?? []) {
-  const key = Object.keys(TEXTURE_FOR_MATERIAL).find((k) =>
-    material.name.toLowerCase().endsWith(k));
-  if (!key) continue;
-
-  const stem = TEXTURE_FOR_MATERIAL[key];
-  const diffuse = findTexture(`${stem}_D.png`);
+  const { diffuse, normal } = resolveTextures(material.name);
   if (!diffuse) { console.warn(`no diffuse texture for ${material.name}`); continue; }
-  const normal = findTexture(`${stem}_N.png`);
 
   material.userData = { ...(material.userData ?? {}), textures: { diffuse, normal } };
   needed.set('base:' + material.name, { file: diffuse, role: 'base', material });

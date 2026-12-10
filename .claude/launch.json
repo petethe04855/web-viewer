@@ -6,6 +6,12 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["scripts/serve.mjs", "5177"],
       "port": 5177
+    },
+    {
+      "name": "viewer-alt",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/serve.mjs", "5178"],
+      "port": 5178
     }
   ]
 }
