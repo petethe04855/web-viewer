@@ -15,7 +15,7 @@ namespace WuwaRunner;
 /// </summary>
 public static class AnimDump
 {
-    public static int Run(DefaultFileProvider provider, IEnumerable<UE4GameFile> files, string outDirectory, string label)
+    public static int Run(DefaultFileProvider provider, IEnumerable<UE4GameFile> files, string outDirectory, string label, bool preserveTree = false)
     {
         Directory.CreateDirectory(outDirectory);
         var written = 0;
@@ -26,6 +26,21 @@ public static class AnimDump
 
             try
             {
+                string outPath;
+                if (preserveTree)
+                {
+                    var rel = file.Path;
+                    const string prefix = "Client/Content/Aki/Character/Role/";
+                    if (rel.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        rel = rel[prefix.Length..];
+                    outPath = Path.Combine(outDirectory, Path.ChangeExtension(rel, ".json").Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                }
+                else
+                {
+                    outPath = Path.Combine(outDirectory, $"{Path.GetFileNameWithoutExtension(file.Path)}.json");
+                }
+
                 var package = provider.LoadPackage(file);
                 var animation = package.GetExports().OfType<UAnimationAsset>().FirstOrDefault();
                 if (animation is null) continue;
@@ -74,10 +89,10 @@ public static class AnimDump
                     tracks,
                 };
 
-                var outPath = Path.Combine(outDirectory, $"{Path.GetFileNameWithoutExtension(file.Path)}.json");
                 File.WriteAllText(outPath, JsonSerializer.Serialize(payload));
                 written++;
-                Console.Error.WriteLine($"{Path.GetFileName(file.Path)}: {sequence.NumFrames} frames, {tracks.Count} tracks, {sequence.FramesPerSecond} fps");
+                if (!preserveTree || written % 50 == 0)
+                    Console.Error.WriteLine($"{Path.GetFileName(file.Path)}: {sequence.NumFrames} frames, {tracks.Count} tracks, {sequence.FramesPerSecond} fps (total {written})");
             }
             catch (Exception e)
             {

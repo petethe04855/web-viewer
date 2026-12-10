@@ -46,7 +46,7 @@ foreach (var k in keys) cliArgs.AddRange(["--aes", k]);
 
 var userArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
 
-if (userArgs.Length >= 2 && userArgs[0] == "--anim-dump")
+if (userArgs.Length >= 2 && (userArgs[0] == "--anim-dump" || userArgs[0] == "--anim-dump-tree"))
 {
     var options = new Options
     {
@@ -59,7 +59,7 @@ if (userArgs.Length >= 2 && userArgs[0] == "--anim-dump")
 
     using var exporter = new BulkExporter(options);
     exporter.Mount();
-    AnimDump.Run(exporter.Provider, exporter.SelectFiles(), userArgs.Length > 2 ? userArgs[2] : "anims", userArgs[1]);
+    AnimDump.Run(exporter.Provider, exporter.SelectFiles(), userArgs.Length > 2 ? userArgs[2] : "anims", userArgs[1], preserveTree: userArgs[0] == "--anim-dump-tree");
     return 0;
 }
 
