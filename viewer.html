@@ -93,6 +93,9 @@
     const modelPath = params.get('model') || defaultModel;
     const profile = profileFor(modelPath, params.get('profile'));
     window.__profile = profile;
+    // ?faceshadow=legacy brings back the full-strength, every-mesh face shadow
+    // for before/after comparisons.
+    const faceShadow = params.get('faceshadow') === 'legacy' ? null : profile.faceShadow;
     const modelStem = modelPath.split('/').pop().replace(/(_animated|_textured)?\.glb$/i, '');
     document.title = `${profile.id === 'default' ? characterName(modelPath, modelStem) : profile.label} — resonator stage`;
 
@@ -485,6 +488,13 @@
     key.shadow.camera.right = 1.4;
     key.shadow.camera.top = 1.8;
     key.shadow.camera.bottom = -1.8;
+    // Softer face shadow (see faceShadow in characters/profiles.js). The PCF
+    // filter honours shadow.radius; PCFSoft ignores it.
+    if (faceShadow) {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      key.shadow.intensity = faceShadow.intensity;
+      key.shadow.radius = faceShadow.radius;
+    }
     key.target.position.set(0, 1.1, 0);
 
     const fill = new THREE.DirectionalLight(0xffffff, 0.3);
@@ -981,7 +991,10 @@
         // with root motion carries the character away from the origin three.js
         // culls the whole body. Always draw them.
         o.frustumCulled = false;
-        o.castShadow = true;
+        // Only the face receives, so the casters decide what can darken it:
+        // with faceShadow set, hands, arms, props and ornaments do not.
+        o.castShadow = !faceShadow
+          || [].concat(o.material).some((m) => faceShadow.casters.test(m.name || ''));
         // The body does not self-shadow: the key light models the form and a
         // hard hair shadow across the chest is not in the game. The face is the
         // exception: the soft shade the fringe drops on the forehead and the
@@ -1004,6 +1017,33 @@
         });
         o.material = Array.isArray(o.material) ? cels : cels[0];
 
+        // Two-sided opaque cloth (TwoSided in the game: Aimisi's shoulder
+        // frills) is often modelled as two layers lying on top of each other.
+        // Drawn as one DoubleSide material, the back faces of one layer
+        // Z-fight with the front faces of the other and the frill comes out
+        // in grey/white/blue blotches. So the front faces draw as usual and
+        // the back faces go in a second pass pushed slightly back in depth:
+        // a front face always wins where both meet, and the inside still
+        // fills the gap where only a back face is there.
+        if (!Array.isArray(o.material) && sources[0].side === THREE.DoubleSide && !sources[0].transparent) {
+          o.material.side = THREE.FrontSide;
+          const inner = celMaterial(sources[0], sources[0].name || '(unnamed)');
+          inner.side = THREE.BackSide;
+          inner.polygonOffset = true;
+          inner.polygonOffsetFactor = 1;
+          inner.polygonOffsetUnits = 4;
+          const back = o.isSkinnedMesh ? new THREE.SkinnedMesh(o.geometry, inner) : new THREE.Mesh(o.geometry, inner);
+          if (o.isSkinnedMesh) {
+            back.bind(o.skeleton, o.bindMatrix);
+            back.bindMode = o.bindMode;
+          }
+          back.name = o.name + '_inside';
+          back.frustumCulled = false;
+          back.castShadow = false;
+          back.receiveShadow = o.receiveShadow;
+          o.parent.add(back);
+        }
+
         // Inverted hull: the same geometry, back faces only, pushed out along
         // the normals. Skinning is applied by three as usual, so it follows the
         // rig. The face, eyes and the small star skip it: their shells are
@@ -1013,9 +1053,10 @@
         if (unlitMode) return;
         const matName = sources[0].name || '';
         if (/Eye|XingStar/.test(matName)) return;
-        // Lace, fur and veils (alpha MASK/BLEND in the glb): the hull has no
-        // alpha, so it would fill the cut-outs with a solid dark shell.
-        if (sources.some((m) => m.transparent || m.alphaTest > 0)) return;
+        // Lace, fur, veils and two-sided cloth (frills, open sleeves): the hull
+        // has no alpha and its BackSide triangles Z-fight with visible back
+        // faces of DoubleSide cloth, leaving black stippled tears on the chest.
+        if (sources.some((m) => m.transparent || m.alphaTest > 0 || m.side === THREE.DoubleSide)) return;
         const hull = /Bang/.test(matName)
           ? bangsOutlineMaterial
           : /Hair/.test(matName)

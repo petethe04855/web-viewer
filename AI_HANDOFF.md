@@ -93,7 +93,42 @@
   - ผมนิ่งที่ยังเหลือ = ไม่มีข้อมูล ไม่ใช่บั๊ก: Run_F แทบทุกตัว (ไม่มี Rib_Run_F), สกิน Md20011 / Yangyangwumao / Anna
     (ไม่มี RibbonAnim export เลย) ต้อง dump จากเกมเพิ่มด้วย ue-runner
   - ไม่ใช่ปัญหา: นิ้วยืด 1.5–5.7 เท่าใน `Stand1_Action01` (ตัวเลขซ้ำกันทุกตัว ภาพดูปกติ), หัวต่ำใน Burst/Attack = ท่าตีลังกา/ย่อ
-- ยังไม่ได้แก้: เงาผม/แขนตกบนหน้าเป็นปื้นดำในบางท่า (Lili Stand1_Action02, ShenXin Attack01) — เกมใช้เงาหน้าแบบ SDF
+- **เงาบนหน้า (2026-12-11):** มีแค่หน้าที่ `receiveShadow` เพราะฉะนั้น shadow map มีไว้ให้หน้าอย่างเดียว
+  เพิ่ม `faceShadow` ใน DEFAULT_PROFILE: `{ casters: /Hair|Bang/, intensity: 0.35, radius: 3 }`
+  → เฉพาะผม/หน้าม้าที่ทอดเงา (มือ แขน อาวุธ เครื่องประดับไม่ทอดเงาแล้ว), `key.shadow.intensity`, `PCFShadowMap` + radius
+  Changli ไม่มี `faceShadow` จึงใช้แบบเดิม (เข้มเต็ม ทุก mesh ทอดเงา, PCFSoft) · `?faceshadow=legacy` สลับกลับแบบเดิมเพื่อเทียบ
+  ลอง 0.55 แล้ว ShenXin Attack01 (หัวหันออกจากแสง ผมบังทั้งหน้า) ยังมืดทั้งหน้า · ภาพ: `exports/cmp/faceshade_cmp3.jpg`
+  ตรวจครบ 76 ตัว ทุกคลิป 2 จังหวะ (`exports/cmp/faceall/`) วัดความสว่างกลางหน้าเทียบ Stand1 ภาพที่มืดผิดปกติทุกภาพ
+  เป็นแขน/อาวุธ/หมวกบังกล้อง ไม่มีปื้นเงาบนหน้าเหลืออยู่ · ภาพที่ถูกจับว่ามืด: `exports/cmp/faceall_flag1.jpg`, `faceall_flag2.jpg`
+- PlayerFemaleMd20011 build ใหม่ด้วย `BaseNvzhu/R2T1PlayerFemaleMd20011/RibbonAnim` ผมขยับใน Move_F/Stand1/Action01 แล้ว
+- **TwoSided แยกจาก blend mode (2026-12-11):** `embed-textures.mjs` เดิมตั้ง `doubleSided` เฉพาะ material ที่ถูกจัดเป็นโปร่งใส
+  ผ้าทึบที่เกมตั้ง TwoSided (Aimisi `Up01` ระบายแขนเสื้อ) เลยเป็นด้านเดียว → ด้านในถูกตัด เห็น outline hull ดำข้างหลังเป็นปื้นดำ
+  เพิ่ม `applyTwoSided()` อ่าน `BasePropertyOverrides.TwoSided` ทุก material (รวมเส้นทางขนสีเรียบ) → แก้ 47 material ใน 22 โมเดล
+  (embed ซ้ำทั้ง `_textured` และ `_animated` อนิเมชันอยู่ครบ) · ภาพ `exports/cmp/frames/Aimisi__Move_F__0.5.jpg`
+  - ผลข้างเคียง: ผ้าสองด้านที่โมเดลมาเป็นสองชั้นซ้อนกัน → back face ชั้นหนึ่ง z-fight กับ front face อีกชั้น เป็นลายด่างขาว/เทา/ฟ้า
+    (Aimisi ระบายไหล่ซ้าย มองจากด้านข้าง) แก้ใน viewer: material สองด้านที่ทึบ วาด FrontSide ตามปกติ + mesh `<name>_inside`
+    เป็น BackSide ที่มี `polygonOffset` (factor 1, units 4) → ด้านหน้าชนะเสมอ ด้านในยังปิดช่อง · ภาพ `exports/cmp/chest/AimisiFix__all.jpg`
+  - (มีคนอื่นแก้ viewer ให้ข้าม outline hull ของ mesh ที่เป็นผ้าสองด้านด้วย เพราะ hull z-fight กับ back face เป็นรอยดำ)
+  - Aimisi แขนเสื้อยาวที่ห้อยไปข้างหลังตอนแขนเหวี่ยงไปหน้า = ผ้าห้อยตามดีไซน์ (กระดูก Piao08x/09x ต่อจาก UpArmTwist1 ถูกต้อง)
+- **ดึงไฟล์ผมเพิ่มจากเกม + build `_animated.glb` ใหม่ทุกตัว (2026-12-11)**
+  - `ue-runner --paths "(?i)/Role/.*/Rib_[^/]*\.uasset$"` เจอ ~19k ไฟล์ ส่วนที่ขาดคือ `RibbonAnim3/Rib_Run_F` เกือบทุกตัว
+    + Lucy/Mone `Rib_Stand1_Action02`, Yuanwu/PlayerMale `Rib_Move_F` → dump ด้วย `--anim-dump-tree <regex ของ path ตรงตัว> exports/role-anims`
+    (output ของ `--paths` มี `\r` ท้ายบรรทัด ต้องตัดก่อนใช้ regex `$`)
+  - ชื่อไฟล์ไม่ตรงชื่อโฟลเดอร์: `R2T1LinnaeaMd10011` อยู่ใน `R2T1LinnaiMd10011`, `R2T1FeiBiMd10011` อยู่ใน `R2T1FeibiMd10011`
+  - **บั๊ก animate.mjs ที่แก้แล้ว:** body dump ของคลิปเดียวกันจากหลายโฟลเดอร์ (CommonAnim ของตัว + BaseAnim กลาง) ถูกผสมกัน
+    กระดูกเอาจากตัวแรก แต่ความยาวเอาจากตัวหลัง → Fuluoluo Stand1_Action01 36 วิ ถูกบีบเหลือ 5.8 วิ ดูเหมือนล้ม
+    ตอนนี้ body dump ตัวแรกชนะทั้งคลิป ตัวหลังถูกข้าม (มี warn) · ลำดับโฟลเดอร์ต้องเรียงจากเฉพาะ → กลาง
+  - ลำดับที่ใช้ build ทุกตัว: `<mdir>/CommonAnim(+UiAnim)`, `<char>/CommonAnim(+UiAnim)`, (Player: `Base<Nvzhu|Nanzhu>/CommonAnim`),
+    `<body>/BaseAnim`, (สกินที่ยืม: RibbonAnim* ของชุดหลัก), RibbonAnim* ของตัวเอง (เรียง RibbonAnim, RibbonAnim3)
+  - **สกินที่ไม่มีไฟล์ผมของตัวเอง ยืมของชุดหลัก** (กระดูกผมชื่อตรงกัน 0 ตัวที่ไม่ match): Kamola/ChangLi/QianXia/Linnaea/Mone/
+    Sanhua/Zanni/PlayerMale Md20011 และ Yangyangwumao (ยืม Yangyang) · Anna ไม่มีข้อมูลผมทั้งในเกมและในเครื่อง
+  - ตรวจหลัง build: เทียบจำนวนเฟรมต่อคลิปกับไฟล์เดิม ไม่ใช่แค่จำนวน channel (channel เท่าเดิมแต่ท่ามาจากไฟล์อื่นได้)
+  - PlayerMale Md20011 ยืมทั้ง `BaseNanzhu/R2T1PlayerMaleMd10011` และ `Nanzhu/R2T1PlayerMaleMd10011` RibbonAnim
+  - **ตรวจอนิเมชันครบ 74 ตัวหลัง build ใหม่:** ไม่มี NaN, ไม่มีตัวกลับหัวผิด, ผมขยับทุกคลิปที่มีข้อมูล
+    - Fuluoluo / Lupa `Stand1_Action01` กลับหัว = **ท่าจริงของเกม** (Bip001 ในข้อมูลหมุน ~180° และยกสูง 86→116 ซม.;
+      Lupa ยืนด้วยมือ, Fuluoluo ลอยกลับหัว) ไฟล์เดิมดูปกติเพราะบั๊กผสม BaseAnim · ภาพ `exports/cmp/frames_lupa.jpg`, `frames_fuluoluo.jpg`
+    - Yuanwu ผมสั้น ค่าการขยับผมวัดได้ 0 ทั้งที่มีข้อมูลครบ · Rebecca นิ้วยืดใน Team_Stand1 มองไม่เห็นในภาพ
+    - ที่ยังไม่มีข้อมูล: Anna (ผม), Luhesi `Run_F` (ไม่มีท่าตัว), ตัวผู้ MaleXL/MaleS ไม่มีคลิป `Run_F` ตั้งแต่แรก
 
 ## 0.0 อัปเดต 2026-12-10 — แก้ต้นเหตุสีเพี้ยน (ค่าในหัวข้อเก่าด้านล่างล้าสมัยแล้ว)
 

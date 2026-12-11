@@ -186,7 +186,14 @@ function applyBlend(material, matJson, diffuse) {
   } else {
     material.alphaMode = 'BLEND';
   }
-  if (props.TwoSided) material.doubleSided = true;
+}
+
+// TwoSided is its own flag in UE, not part of the blend mode: opaque cloth
+// (Aimisi's Up01 sleeve frills) is two-sided too. Without it the inside of a
+// single-layer frill is culled and the black outline hull behind shows through.
+function applyTwoSided(material, matJson) {
+  delete material.doubleSided;
+  if (matJson?.Properties?.BasePropertyOverrides?.TwoSided) material.doubleSided = true;
 }
 
 // Which PNGs are needed, decided from the material names in the glb.
@@ -200,6 +207,7 @@ for (const material of gltf.materials ?? []) {
     delete material.normalTexture;
     material.userData = { ...(material.userData ?? {}), textures: { diffuse: null, normal: null, color: [color.R, color.G, color.B] } };
     // its PM_Normals is a flowmap for the strands, not a normal map
+    applyTwoSided(material, matJson);
     continue;
   }
   if (!diffuse) { console.warn(`no diffuse texture for ${material.name}`); continue; }
@@ -210,6 +218,7 @@ for (const material of gltf.materials ?? []) {
   delete material.alphaMode;
   delete material.alphaCutoff;
   applyBlend(material, matJson, diffuse);
+  applyTwoSided(material, matJson);
   needed.set('base:' + material.name, { file: diffuse, role: 'base', material });
   if (normal) needed.set('normal:' + material.name, { file: normal, role: 'normal', material });
 }

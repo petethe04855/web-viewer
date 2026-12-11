@@ -36,6 +36,14 @@ export const DEFAULT_PROFILE = {
   // Warm shade on the face, so the fringe shadow is rose rather than grey.
   // Same value as Changli's: the game lights every resonator the same way.
   faceShadeTint: [1.06, 0.9, 0.93],
+  // Cast shadow on the face (the face is the only mesh that receives one).
+  // The game shades faces with an SDF map, so a hard shadow map patch reads
+  // wrong: only the hair casts, at reduced strength, with a widened edge.
+  //   casters    material names whose meshes cast onto the face
+  //   intensity  0 = no cast shadow, 1 = full shadow-map shadow
+  //   radius     PCF filter radius in shadow-map texels (soft edge)
+  // Profiles without faceShadow keep the full-strength, every-mesh shadow.
+  faceShadow: { casters: /Hair|Bang/, intensity: 0.35, radius: 3 },
   // Only the corrections that came from the export pipeline or the game's
   // lighting, not from one character's design, are on by default:
   //   skin     the exported albedo is peachier than the game's porcelain skin

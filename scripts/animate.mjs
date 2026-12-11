@@ -57,6 +57,19 @@ for (const dir of animDirs) {
       clip.name = name;
     }
 
+    // One body dump per clip: the first directory that has it wins outright.
+    // Directories go specific-first (the character's CommonAnim before the
+    // shared BaseAnim), and merging a second body dump mixed two different
+    // motions and let the later one's length retime the first one's keys
+    // (Fuluoluo's 36 s Stand1_Action01 squeezed into BaseAnim's 5.8 s).
+    if (!isRibbon) {
+      if (clip.hasBody) {
+        console.warn(`${name}: body dump in ${dir} ignored, already taken from ${clip.hasBody}`);
+        continue;
+      }
+      clip.hasBody = dir;
+    }
+
     // The body clip decides the timeline; ribbon clips only fill in bones.
     if (!isRibbon || clip.frames === undefined) {
       clip.fps = data.fps || clip.fps;
